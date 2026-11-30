@@ -25,8 +25,10 @@ namespace PortSecurityTool
 
         private static readonly object _lock = new object();
         private static UdpClient _udp;
+        private static UdpClient _mcast;
         private static TcpListener _tcp;
         private static Thread _udpThread;
+        private static Thread _mcastThread;
         private static Thread _tcpThread;
         private static volatile bool _running;
         private static int _port;
@@ -84,6 +86,9 @@ namespace PortSecurityTool
                     _udpThread.Start();
                     _tcpThread.Start();
 
+                    // 组播通道：与广播并存，互为补充
+                    StartMulticast();
+
                     // 自动放行入站端口，避免系统防火墙拦掉服务端的发现与拉取
                     try
                     {
@@ -116,8 +121,10 @@ namespace PortSecurityTool
             {
                 _running = false;
                 try { if (_udp != null) _udp.Close(); } catch { }
+                try { if (_mcast != null) _mcast.Close(); } catch { }
                 try { if (_tcp != null) _tcp.Stop(); } catch { }
                 _udp = null;
+                _mcast = null;
                 _tcp = null;
                 _port = 0;
             }
@@ -139,7 +146,11 @@ namespace PortSecurityTool
                 RunNetsh("netsh advfirewall firewall add rule name=\"PST_LAN_Agent_UDP\" dir=in action=allow protocol=UDP localport=" + p + " >nul 2>&1");
                 RunNetsh("netsh advfirewall firewall delete rule name=\"PST_LAN_Agent_TCP\" >nul 2>&1");
                 RunNetsh("netsh advfirewall firewall add rule name=\"PST_LAN_Agent_TCP\" dir=in action=allow protocol=TCP localport=" + p + " >nul 2>&1");
-                return "OK|已放行 UDP/TCP " + p + " 端口的入站连接。";
+                // 组播入站单独放行：组播目的地址不属本机 IP，
+                // 「本地 IP」条件默认不匹配，需显式指定组播组。
+                RunNetsh("netsh advfirewall firewall delete rule name=\"PST_LAN_Agent_MCAST\" >nul 2>&1");
+                RunNetsh("netsh advfirewall firewall add rule name=\"PST_LAN_Agent_MCAST\" dir=in action=allow protocol=UDP localport=" + p + " remoteip=" + MulticastGroup + " >nul 2>&1");
+                return "OK|已放行 UDP/TCP " + p + " 端口及组播组 " + MulticastGroup + " 的入站连接。";
             }
             catch (Exception ex) { return "ERR|防火墙放行失败：" + ex.Message; }
         }
@@ -164,6 +175,10 @@ namespace PortSecurityTool
 
         // ---------------- UDP 发现 ----------------
 
+        /// <summary>专用组播组：服务端用它做「组播发现」通道。
+        /// 选 224.0.0.187 而非 mDNS(224.0.0.251)/SSDP(224.0.0.22)，避免与既有协议混淆。</summary>
+        public const string MulticastGroup = "224.0.0.187";
+
         private static void UdpLoop()
         {
             var ep = new IPEndPoint(IPAddress.Any, 0);
@@ -179,6 +194,47 @@ namespace PortSecurityTool
                     if (text.IndexOf(Magic, StringComparison.Ordinal) < 0) continue;
                     var bytes = Encoding.UTF8.GetBytes(DiscoveryJson());
                     _udp.Send(bytes, bytes.Length, ep);
+                }
+                catch { }
+            }
+        }
+
+        /// <summary>
+        /// 组播发现通道：加入专用组播组并监听。
+        /// 广播被交换机/VLAN 隔离时，组播往往仍可穿透（同为二层泛洪域内）。
+        /// 加入失败不致命——广播与 TCP 探测仍可工作。
+        /// </summary>
+        private static void StartMulticast()
+        {
+            try
+            {
+                var group = IPAddress.Parse(MulticastGroup);
+                _mcast = new UdpClient();
+                _mcast.EnableBroadcast = true;
+                _mcast.Client.SetSocketOption(SocketOptionLevel.Socket, SocketOptionName.ReuseAddress, true);
+                _mcast.Client.SetSocketOption(SocketOptionLevel.IP, SocketOptionName.AddMembership,
+                    new MulticastOption(group, IPAddress.Any));
+                _mcastThread = new Thread(MulticastLoop) { IsBackground = true, Name = "PstLanMulticast" };
+                _mcastThread.Start();
+            }
+            catch { _mcast = null; }
+        }
+
+        private static void MulticastLoop()
+        {
+            var ep = new IPEndPoint(IPAddress.Any, 0);
+            while (_running && _mcast != null)
+            {
+                byte[] data;
+                try { data = _mcast.Receive(ref ep); }
+                catch { break; }
+                try
+                {
+                    string text = Encoding.UTF8.GetString(data);
+                    if (text.IndexOf(Magic, StringComparison.Ordinal) < 0) continue;
+                    var bytes = Encoding.UTF8.GetBytes(DiscoveryJson());
+                    // 组播响应用单播发回请求方，避免组播风暴
+                    _mcast.Send(bytes, bytes.Length, ep);
                 }
                 catch { }
             }
@@ -205,6 +261,7 @@ namespace PortSecurityTool
                 .Put("pst", "pst-agent")
                 .Put("v", "1")
                 .Put("ip", LanIp())
+                .PutRaw("ips", IpsJson())
                 .PutNum("port", _running && _port > 0 ? _port : Port)
                 .Put("name", computer)
                 .Put("computer", computer)
@@ -417,6 +474,19 @@ namespace PortSecurityTool
 
         private static string LanIp()
         {
+            var all = LanIps();
+            return all.Count > 0 ? all[0] : "127.0.0.1";
+        }
+
+        /// <summary>
+        /// 枚举本机所有可用于局域网通信的 IPv4 地址。
+        /// 多网卡机器上不能只取第一个——那可能是一个服务端无法路由的地址
+        /// （例如仅本机可达的虚拟网卡），导致服务端「发现了却拉取失败」。
+        /// 这里返回全部候选，由服务端按实际可达性择优。
+        /// </summary>
+        private static System.Collections.Generic.List<string> LanIps()
+        {
+            var list = new System.Collections.Generic.List<string>();
             try
             {
                 foreach (var ni in NetworkInterface.GetAllNetworkInterfaces())
@@ -429,12 +499,28 @@ namespace PortSecurityTool
                         if (ua.Address.AddressFamily != AddressFamily.InterNetwork) continue;
                         var ip = ua.Address.ToString();
                         if (ip.StartsWith("169.254.", StringComparison.Ordinal)) continue;
-                        return ip;
+                        if (ip == "127.0.0.1") continue;
+                        if (!list.Contains(ip)) list.Add(ip);
                     }
                 }
             }
             catch { }
-            return "127.0.0.1";
+            if (list.Count == 0) list.Add("127.0.0.1");
+            return list;
+        }
+
+        /// <summary>把候选 IP 列表序列化为 JSON 数组字符串，供服务端择优。</summary>
+        private static string IpsJson()
+        {
+            var list = LanIps();
+            var sb = new StringBuilder("[");
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (i > 0) sb.Append(',');
+                sb.Append('"').Append(list[i]).Append('"');
+            }
+            sb.Append(']');
+            return sb.ToString();
         }
     }
 }

@@ -662,6 +662,33 @@ function broadcastTargets() {
   return [...targets];
 }
 
+/** 组播发现组：与客户端 LanAgent.MulticastGroup 保持一致。 */
+const DISCOVERY_MCAST_GROUP = '224.0.0.187';
+
+/**
+ * 组播发现通道。
+ * 广播被交换机/VLAN 隔离或被防火墙拦下时，组播往往仍能穿透——
+ * 两者在二层都是泛洪，只是转发规则不同，因此值得作为独立通道并行尝试。
+ * 与广播通道共用同一个接收 socket，避免多开端口。
+ */
+function sendMulticast(socket, buf, port) {
+  let sent = false;
+  try {
+    socket.setMulticastTTL(2);
+    socket.setMulticastLoopback(true);
+    sent = socket.send(buf, port, DISCOVERY_MCAST_GROUP) >= 0;
+  } catch { sent = false; }
+  // 组播发送需要显式指定出接口，逐网卡尝试一次
+  if (!sent) {
+    for (const c of localCidrs()) {
+      try {
+        socket.setMulticastInterface(c.start);
+        socket.send(buf, port, DISCOVERY_MCAST_GROUP);
+      } catch { }
+    }
+  }
+}
+
 /** 单播探测地址集合：本机各网段内的主机 + 手工指定范围。 */
 function probeTargets(extraSpecs) {
   const set = new Set();
@@ -680,8 +707,20 @@ function agentRecord(data, fallbackIp) {
   // fallbackIp 是本次探测的实际来源地址（UDP 回包源地址 / TCP 探测目标地址），
   // 属于权威值；报文里的 ip 字段由客户端自填，多网卡时可能不准，故以 fallback 优先。
   const ip = asText(fallbackIp) || asText(data.ip);
+  // 客户端可能有多张网卡，自报 ip 只是其中之一。把全部候选记下来，
+  // 供 TCP 探测阶段按可达性择优，避免「发现了却拉不通」。
+  let ips = [];
+  if (Array.isArray(data.ips)) {
+    for (const v of data.ips) {
+      const s = asText(v);
+      if (s && ips.indexOf(s) < 0) ips.push(s);
+    }
+  }
+  const selfIp = asText(data.ip);
+  if (selfIp && ips.indexOf(selfIp) < 0) ips.push(selfIp);
   return {
     ip,
+    ips,
     port: asInt(data.port, config.discoveryPort),
     deviceId: asText(data.deviceId),
     computerName: asText(data.computerName || data.computer || data.name) || ip,
@@ -692,11 +731,43 @@ function agentRecord(data, fallbackIp) {
   };
 }
 
+/**
+ * 解析 HTTP 响应，取出 pst-agent 的 JSON 体。
+ *
+ * 两个坑：
+ * 1) 响应头与响应体可能分两次到达。若在头后立刻解析，body 尚未到达会解析失败，
+ *    把本来可达的客户端误判为不可达。
+ * 2) Content-Length 是【字节】数，而 Node 的字符串长度是【字符】数。
+ *    响应体含中文时，字符数必然小于字节数，若拿字符串长度与 Content-Length 比较，
+ *    会永远等不到"收全"。因此这里全程按 Buffer 字节比较。
+ */
+function parseAgentBody(buf) {
+  if (!Buffer.isBuffer(buf)) buf = Buffer.from(String(buf), 'utf8');
+  const sep = Buffer.from('\r\n\r\n', 'ascii');
+  const i = buf.indexOf(sep);
+  if (i < 0) return null;
+  const head = buf.slice(0, i).toString('ascii');
+  const body = buf.slice(i + sep.length);
+  const m = /content-length:\s*(\d+)/i.exec(head);
+  if (m) {
+    const need = parseInt(m[1], 10);
+    if (body.length < need) return null; // body 未收全（按字节比较）
+  }
+  try {
+    const data = JSON.parse(body.toString('utf8'));
+    if (data && data.pst === 'pst-agent') return data;
+  } catch { }
+  return null;
+}
+
 /** TCP 直连探测：绕开 UDP 广播被交换机/防火墙拦截的情况。 */
 function tcpPing(ip, port, timeoutMs = 500) {
   return new Promise((resolve) => {
     const socket = new net.Socket();
     let done = false;
+    // 累积用 Buffer：Content-Length 是字节数，字符串长度会因多字节字符而偏小
+    const chunks = [];
+    let total = 0;
     const finish = (v) => {
       if (done) return;
       done = true;
@@ -706,25 +777,20 @@ function tcpPing(ip, port, timeoutMs = 500) {
     socket.setTimeout(timeoutMs);
     socket.once('timeout', () => finish(null));
     socket.once('error', () => finish(null));
-    socket.once('close', () => finish(null));
+    // 客户端写完响应即关闭连接，close 事件可能早于最后一段 data 被派发。
+    // 因此 close 时不能直接判失败——若已收到完整响应，应当照常返回。
+    socket.once('close', () => finish(parseAgentBody(Buffer.concat(chunks, total))));
     socket.connect(port, ip, () => {
       try {
         socket.write('GET /pst/v1/ping HTTP/1.1\r\nHost: ' + ip + '\r\nConnection: close\r\n\r\n');
       } catch { finish(null); }
     });
-    let buf = '';
     socket.on('data', (chunk) => {
-      buf += chunk.toString('utf8');
-      const i = buf.indexOf('\r\n\r\n');
-      if (i < 0) {
-        if (buf.length > 16384) finish(null);
-        return;
-      }
-      try {
-        const data = JSON.parse(buf.slice(i + 4));
-        if (data && data.pst === 'pst-agent') finish(data);
-        else finish(null);
-      } catch { finish(null); }
+      chunks.push(chunk);
+      total += chunk.length;
+      if (total > 65536) { finish(null); return; }
+      const data = parseAgentBody(Buffer.concat(chunks, total));
+      if (data) finish(data);
     });
   });
 }
@@ -771,6 +837,10 @@ async function discoverAgents(opts = {}) {
     if (!old.currentUser) old.currentUser = rec.currentUser;
     if (!old.agentVersion) old.agentVersion = rec.agentVersion;
     old.tokenRequired = old.tokenRequired || rec.tokenRequired;
+    // 合并候选 IP：不同网卡回包带来的候选互补
+    for (const c of rec.ips || []) {
+      if (c && old.ips.indexOf(c) < 0) old.ips.push(c);
+    }
   };
 
   // ---- UDP：广播 + 单播 ----
@@ -799,17 +869,25 @@ async function discoverAgents(opts = {}) {
     try {
       socket.bind(0, '0.0.0.0', () => {
         try { socket.setBroadcast(true); } catch { }
+        // 加入组播组，才能收到客户端的组播响应
+        try {
+          socket.addMembership(DISCOVERY_MCAST_GROUP, '0.0.0.0');
+          socket.setMulticastLoopback(true);
+        } catch { }
         const buf = Buffer.from(DISCOVERY_MAGIC, 'utf8');
+        // 通道一：广播（全局广播 + 各网段定向广播）
         const list = [...broadcastTargets(), ...probeTargets(extraSpecs)];
         for (const target of list) {
           try { socket.send(buf, port, target); } catch { }
         }
+        // 通道二：组播（广播被封禁时的补充通道）
+        sendMulticast(socket, buf, port);
         timer = setTimeout(finish, Math.max(1200, Math.min(timeoutMs, 4000)));
       });
     } catch { finish(); }
   });
 
-  // ---- TCP：逐地址探测 ----
+  // ---- TCP：逐地址探测（先扫网段）----
   const tcpTask = (async () => {
     const list = probeTargets(extraSpecs);
     // 客户端 /pst/v1/ping 的返回体不含本机 IP，必须由探测侧回填，
@@ -824,13 +902,87 @@ async function discoverAgents(opts = {}) {
   })();
 
   await Promise.all([udpTask, tcpTask]);
-  return [...found.values()].sort((a, b) => a.ip.localeCompare(b.ip));
+
+  // ---- 第四路：候选 IP 补探 ----
+  // 多网卡机器上，UDP 回包可能来自一个服务端连不通的网卡地址，
+  // 而客户端自报的 ips 里可能有真正可达的那个。这里对候选地址补一次 TCP 探测，
+  // 命中即确认该地址可达。
+  const candidates = [];
+  const seenCand = new Set();
+  for (const rec of found.values()) {
+    for (const c of rec.ips || []) {
+      if (!c || seenCand.has(c)) continue;
+      seenCand.add(c);
+      candidates.push(c);
+    }
+  }
+  // tcpVerified 记录经 TCP 实测可达的地址，用于后续择优
+  const tcpVerified = new Set();
+  for (const rec of found.values()) {
+    if (rec.ip) tcpVerified.add(rec.ip);
+  }
+  if (candidates.length) {
+    const candHits = await runPool(candidates, 16, async (ip) => {
+      const data = await tcpPing(ip, port, 500);
+      return data ? [ip, data] : null;
+    });
+    for (const hit of candHits) {
+      if (!hit) continue;
+      const [ip, data] = hit;
+      tcpVerified.add(ip);
+      const rec = agentRecord(data, ip);
+      if (!rec.ip) continue;
+      const existing = [...found.values()].find(
+        (r) => r.deviceId && rec.deviceId && r.deviceId === rec.deviceId
+      );
+      if (existing) {
+        // 候选地址可达：并入该设备的候选 IP 集合，最终择优时优先用它
+        if (!existing.ips.includes(ip)) existing.ips.push(ip);
+      } else {
+        record(data, ip);
+      }
+    }
+  }
+
+  // ---- 按设备归并 ----
+  // 同一台机器可能有多个网卡地址，扫描时会被记成多条记录。
+  // 这里按 deviceId 归并为一条，并择优选取连接地址：
+  // TCP 实测可达的地址优先，其次取 UDP 回包源地址。
+  const byDevice = new Map();
+  for (const rec of found.values()) {
+    const key = rec.deviceId || ('ip:' + rec.ip);
+    const old = byDevice.get(key);
+    if (!old) { byDevice.set(key, rec); continue; }
+    for (const c of rec.ips || []) {
+      if (c && old.ips.indexOf(c) < 0) old.ips.push(c);
+    }
+    old.tokenRequired = old.tokenRequired || rec.tokenRequired;
+    old.deviceId = old.deviceId || rec.deviceId;
+    old.computerName = old.computerName || rec.computerName;
+    old.currentUser = old.currentUser || rec.currentUser;
+    old.agentVersion = old.agentVersion || rec.agentVersion;
+    const oldRank = tcpVerified.has(old.ip) ? 2 : 1;
+    const newRank = tcpVerified.has(rec.ip) ? 2 : 1;
+    if (newRank > oldRank) {
+      old.ip = rec.ip;
+      old.port = rec.port;
+    }
+  }
+  return [...byDevice.values()].sort((a, b) => a.ip.localeCompare(b.ip));
 }
 
 function saveAgents(found) {
   const now = Date.now();
   try {
     for (const a of found) {
+      // 同一设备可能换过 IP（或有多张网卡）。旧 IP 记录若留着，
+      // 会在客户端列表里变成「同一台机器出现多次」，还会被定时拉取反复尝试。
+      // 这里按 deviceId 清掉同设备的其它 IP 记录，只保留本次可达的这一条。
+      if (a.deviceId) {
+        try {
+          db.prepare('DELETE FROM agents WHERE device_id = ? AND ip <> ?').run(a.deviceId, a.ip);
+        } catch { }
+      }
       upsertAgentStmt.run(
         a.ip, a.port, a.deviceId, a.computerName, a.currentUser, a.agentVersion,
         a.tokenRequired ? 1 : 0, now, now
