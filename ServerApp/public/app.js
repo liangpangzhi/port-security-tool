@@ -333,7 +333,16 @@ function renderAgents() {
 async function saveAgentSettings() {
   const btn = $('saveAgentCfgBtn');
   const msg = $('agentMsg');
+  const interval = Number($('setPollInterval').value);
+  const discoveryPort = Number($('setDiscoveryPort').value);
+  const agentToken = $('setAgentToken').value.trim();
+  const clearAgentToken = $('clearAgentToken').checked;
   const payload = {
+    pollEnabled: $('setPollEnabled').checked,
+    pollIntervalMinutes: Number.isFinite(interval) && interval > 0 ? interval : undefined,
+    discoveryPort: Number.isFinite(discoveryPort) && discoveryPort > 0 ? discoveryPort : undefined,
+    agentToken: clearAgentToken ? '' : agentToken,
+    clearAgentToken: clearAgentToken ? true : undefined,
   };
   Object.keys(payload).forEach((k) => { if (payload[k] === undefined) delete payload[k]; });
 
