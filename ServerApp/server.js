@@ -677,7 +677,9 @@ function probeTargets(extraSpecs) {
 }
 
 function agentRecord(data, fallbackIp) {
-  const ip = asText(data.ip) || fallbackIp;
+  // fallbackIp 是本次探测的实际来源地址（UDP 回包源地址 / TCP 探测目标地址），
+  // 属于权威值；报文里的 ip 字段由客户端自填，多网卡时可能不准，故以 fallback 优先。
+  const ip = asText(fallbackIp) || asText(data.ip);
   return {
     ip,
     port: asInt(data.port, config.discoveryPort),
@@ -810,9 +812,14 @@ async function discoverAgents(opts = {}) {
   // ---- TCP：逐地址探测 ----
   const tcpTask = (async () => {
     const list = probeTargets(extraSpecs);
-    const hits = await runPool(list, 128, (ip) => tcpPing(ip, port, 500));
-    for (const data of hits) {
-      if (data) record(data, '');
+    // 客户端 /pst/v1/ping 的返回体不含本机 IP，必须由探测侧回填，
+    // 否则 agentRecord 取不到 ip 会把这条命中直接丢弃。
+    const hits = await runPool(list, 128, async (ip) => {
+      const data = await tcpPing(ip, port, 500);
+      return data ? [ip, data] : null;
+    });
+    for (const hit of hits) {
+      if (hit) record(hit[1], hit[0]);
     }
   })();
 
