@@ -24,7 +24,7 @@ try { cfg = JSON.parse(fs.readFileSync(CONFIG_PATH, 'utf8')); } catch { }
 
 const DB_FILE = process.env.PST_DB || cfg.dbFile || 'data/pst.db';
 const DB_PATH = path.isAbsolute(DB_FILE) ? DB_FILE : path.join(ROOT, DB_FILE);
-const EXAMPLE = path.join(ROOT, '..', 'API接口文档_v1.0', 'example_1.0.json');
+const EXAMPLE = path.join(ROOT, '..', 'API接口文档_v2.0', 'example_2.0.json');
 
 if (!fs.existsSync(EXAMPLE)) {
   console.error('找不到示例报文：' + EXAMPLE);

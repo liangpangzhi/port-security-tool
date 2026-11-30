@@ -1,10 +1,10 @@
-﻿# 数据接口说明（API v1.0）
+﻿# 数据接口说明（API v2.0）
 
-网络信息采集和端口管理工具（1.0版） · 局域网数据拉取接口
+网络信息采集和端口管理工具（2.0版） · 局域网数据拉取接口
 版权单位：成都铁路局集团公司党校（职工培训基地）设备信息科
 
 本文档面向**服务端开发**：说明终端如何把采集数据交出来、字段含义、以及服务端如何接。
-文档与契约文件（`schema_1.0.json`、`example_1.0.json`）随本仓库一同提供。
+文档与契约文件（`schema_2.0.json`、`example_2.0.json`）随本仓库一同提供。
 
 ---
 
@@ -56,7 +56,7 @@ PST-DISCOVER-V1
   "computer": "PC-01",
   "deviceId": "pst-fcdfc6bf8275c97c",
   "user": "zhangsan",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "token": true
 }
 ```
@@ -125,7 +125,7 @@ X-PST-Report-Id: 8f2c1d9a4b7e4c1f9a6d2e3b5c7f8a90
 
 ## 四、数据结构
 
-完整示例见 `example_1.0.json`，约束见 `schema_1.0.json`。字段说明如下（`?` 表示可能缺省或为 `null`）。
+完整示例见 `example_2.0.json`，约束见 `schema_2.0.json`。字段说明如下（`?` 表示可能缺省或为 `null`）。
 
 ### 根
 

@@ -20,6 +20,47 @@ namespace PortSecurityTool
         private const string RemoteVersion = "2.0.0";
         private static readonly object _lock = new object();
 
+        /// <summary>是否随主程序启动自动拉起 SubnetDesk 接受端（默认开启）。</summary>
+        public static bool AutoAccept
+        {
+            get { return AppConfig.GetBool("remote.accept.autostart", true); }
+        }
+
+        /// <summary>检测由本工具管理的 SubnetDesk 进程是否正在运行。</summary>
+        public static bool IsRunning()
+        {
+            try
+            {
+                foreach (var p in Process.GetProcessesByName("SubnetDesk"))
+                {
+                    try
+                    {
+                        string path = "";
+                        try { path = p.MainModule != null ? p.MainModule.FileName : ""; } catch { }
+                        if (path.Length > 0 && IsOwnedPath(path)) return true;
+                    }
+                    catch { }
+                    finally { try { p.Dispose(); } catch { } }
+                }
+            }
+            catch { }
+            return false;
+        }
+
+        private static bool IsOwnedPath(string path)
+        {
+            string[] roots =
+            {
+                Path.Combine(AppContext.BaseDirectory, "remote", "SubnetDesk"),
+                Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PortSecurityTool", "remote")
+            };
+            foreach (var root in roots)
+                if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase)) return true;
+            return false;
+        }
+
         /// <summary>启动 SubnetDesk；优先用 exe 同级 remote\SubnetDesk，找不到再用内嵌资源。</summary>
         public static string Open(string target)
         {
@@ -51,9 +92,20 @@ namespace PortSecurityTool
             psi.UseShellExecute = true;
             string ip = (target ?? "").Trim();
             if (ip.Length > 0)
+            {
+                // 发起方：连接指定地址，正常显示远程会话窗口
                 psi.Arguments = "--connect \"" + ip.Replace("\"", "") + "\"";
+            }
+            else
+            {
+                // 接受方：--tray 托盘静默启动（RustDesk 原生参数）
+                // · 不弹出主窗口，仅在托盘后台运行
+                // · 对方发起连接时仍会弹出「同意」确认框，点击即可建立远程
+                // · 实测 MainWindowHandle=0，进程常驻，可接受连接
+                psi.Arguments = "--tray";
+            }
             Process.Start(psi);
-            return "OK|已启动 SubnetDesk 远程桌面" + (ip.Length > 0 ? "：" + ip : "");
+            return "OK|已启动 SubnetDesk 远程桌面" + (ip.Length > 0 ? "：" + ip : "（后台静默接受中）");
         }
 
         /// <summary>结束由本工具启动的 SubnetDesk 进程（含子进程），不影响其他安装。</summary>
@@ -61,14 +113,6 @@ namespace PortSecurityTool
         {
             try
             {
-                string[] roots =
-                {
-                    Path.Combine(AppContext.BaseDirectory, "remote", "SubnetDesk"),
-                    Path.Combine(
-                        Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
-                        "PortSecurityTool", "remote")
-                };
-
                 int killed = 0;
                 foreach (var p in Process.GetProcessesByName("SubnetDesk"))
                 {
@@ -76,20 +120,7 @@ namespace PortSecurityTool
                     {
                         string path = "";
                         try { path = p.MainModule != null ? p.MainModule.FileName : ""; } catch { }
-
-                        bool owned = false;
-                        if (path.Length > 0)
-                        {
-                            foreach (var root in roots)
-                            {
-                                if (path.StartsWith(root, StringComparison.OrdinalIgnoreCase))
-                                {
-                                    owned = true;
-                                    break;
-                                }
-                            }
-                        }
-                        if (!owned) continue;
+                        if (path.Length == 0 || !IsOwnedPath(path)) continue;
 
                         p.Kill(true);
                         try { p.WaitForExit(3000); } catch { }

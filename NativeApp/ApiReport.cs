@@ -62,7 +62,7 @@ namespace PortSecurityTool
             catch { return "pst-unknown"; }
         }
 
-        /// <summary>工具版本号（如 1.0.0），供界面与接口共用。</summary>
+        /// <summary>工具版本号（如 2.0.0），供界面与接口共用。</summary>
         public static string AgentVersionText { get { return AgentVersion(); } }
 
         private static string AgentVersion()
@@ -338,7 +338,7 @@ namespace PortSecurityTool
       ""type"": ""object"",
       ""properties"": {
         ""name"": { ""type"": ""string"" },
-        ""version"": { ""type"": ""string"", ""example"": ""1.0.0"" },
+        ""version"": { ""type"": ""string"", ""example"": ""2.0.0"" },
         ""build"": { ""type"": ""string"" },
         ""elevated"": { ""type"": ""boolean"" },
         ""osArch"": { ""type"": ""string"" },

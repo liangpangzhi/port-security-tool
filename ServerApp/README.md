@@ -149,7 +149,7 @@ npm run build:exe
 | GET | `/api/poll/status` | 定时拉取开关、间隔、上次结果 |
 
 客户端主动上传通道已停用：旧的 `POST /api/v1/reports` 统一返回 `410 Gone`。
-报文格式见仓库根目录 `API接口文档_v1.0/`。
+报文格式见仓库根目录 `API接口文档_v2.0/`。
 
 ## 演示数据
 

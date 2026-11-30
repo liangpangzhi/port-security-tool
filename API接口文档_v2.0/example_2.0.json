@@ -4,7 +4,7 @@
   "reportId": "a1b2c3d4e5f60718293a4b5c6d7e8f90",
   "agent": {
     "name": "网络信息采集和端口管理工具",
-    "version": "1.0.0",
+    "version": "2.0.0",
     "elevated": true,
     "osArch": "x64",
     "runtime": "10.0.15"

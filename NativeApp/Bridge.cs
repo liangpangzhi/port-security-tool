@@ -176,7 +176,7 @@ namespace PortSecurityTool
         /// <summary>返回 "文件版本|.NET运行时|架构|构建时间|版权单位"，供「关于」页展示。</summary>
         public string BuildInfo()
         {
-            string ver = "1.0.0.0", net = "-", arch = "-", built = "-", company = "-";
+            string ver = "2.0.0.0", net = "-", arch = "-", built = "-", company = "-";
             try
             {
                 var asm = typeof(Bridge).Assembly;
@@ -370,6 +370,91 @@ namespace PortSecurityTool
         public string OpenSubnetDesk(string target)
         {
             try { return EmbeddedRemote.Open(target); }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>本机主 IPv4：返回 "OK|IP"，无可用地址返回 "ERR|说明"。</summary>
+        public string LocalIPv4()
+        {
+            try
+            {
+                string ip = SysInfo.PrimaryIp();
+                if (string.IsNullOrEmpty(ip) || ip == "—") return "ERR|未检测到可用的 IPv4 地址";
+                return "OK|" + ip;
+            }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>本机全部 IPv4（逗号分隔）：返回 "OK|IP1, IP2"。</summary>
+        public string LocalIPs()
+        {
+            try
+            {
+                string ips = SysInfo.AllIpv4();
+                if (string.IsNullOrEmpty(ips) || ips == "—") return "ERR|未检测到可用的 IPv4 地址";
+                return "OK|" + ips;
+            }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        // ---------- 文件传输（远程桌面配套） ----------
+        /// <summary>打开多选文件对话框，返回 \u0001 分隔的完整路径；取消返回空串。</summary>
+        public string FilePick()
+        {
+            try { return FileTransfer.PickFiles(); }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>发送文件：paths 以 \u0001 分隔，立即返回，结果由 FileState 轮询。</summary>
+        public string FileSend(string ip, string paths)
+        {
+            try { return FileTransfer.Send(ip, paths); }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>开启文件接受服务。</summary>
+        public string FileAcceptStart()
+        {
+            try
+            {
+                string e = FileTransfer.Start();
+                return e.Length > 0 ? "ERR|" + e : "OK|文件接受已开启（端口 " + FileTransfer.Port + "）";
+            }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>关闭文件接受服务。</summary>
+        public string FileAcceptStop()
+        {
+            try { FileTransfer.Stop(); return "OK|文件接受已关闭"; }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>"状态|进度|说明|接收服务(0/1)"。</summary>
+        public string FileState()
+        {
+            try { return FileTransfer.State(); }
+            catch { return "0|0|未知|0"; }
+        }
+
+        /// <summary>最近接收记录，\u0001 分隔。</summary>
+        public string FileHistory()
+        {
+            try { return FileTransfer.History(); }
+            catch { return ""; }
+        }
+
+        /// <summary>本机保存目录。</summary>
+        public string FileSaveDir()
+        {
+            try { return "OK|" + FileTransfer.SaveDir; }
+            catch (Exception ex) { return "ERR|" + ex.Message; }
+        }
+
+        /// <summary>打开保存目录。</summary>
+        public string FileOpenDir()
+        {
+            try { return FileTransfer.OpenSaveDir(); }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 

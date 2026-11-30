@@ -5,7 +5,7 @@ const path = require('path');
 
 // 路径相对仓库根目录解析，换机器/换目录无需改代码（可用 HTA_SRC 环境变量覆盖）
 const ROOT = path.resolve(__dirname, '..');
-const src = process.env.HTA_SRC || path.join(ROOT, '网络信息采集和端口管理工具_v1.0_GUI.hta');
+const src = process.env.HTA_SRC || path.join(ROOT, '网络信息采集和端口管理工具_v2.0_GUI.hta');
 const dst = path.join(__dirname, 'ui.html');
 
 let html = fs.readFileSync(src, 'utf8').replace(/^\uFEFF/, '');
@@ -73,9 +73,20 @@ var __host = {
   },
   CopyText: function(t){ return __ext().CopyText(t); },
   OpenUrl: function(u){ return __ext().OpenUrl(u); },
-  // ---- 远程桌面（SubnetDesk）----
+  // ---- 远程桌面（SubnetDesk / 发起申请；接受端随主程序常驻）----
   OpenSubnetDesk: function(target){ return __ext().OpenSubnetDesk(target || ""); },
   CloseSubnetDesk: function(){ return __ext().CloseSubnetDesk(); },
+  LocalIPv4: function(){ return __ext().LocalIPv4(); },
+  LocalIPs: function(){ return __ext().LocalIPs(); },
+  // ---- 文件传输（远程桌面配套）----
+  FilePick: function(){ return __ext().FilePick(); },
+  FileSend: function(ip, paths){ return __ext().FileSend(ip || "", paths || ""); },
+  FileAcceptStart: function(){ return __ext().FileAcceptStart(); },
+  FileAcceptStop: function(){ return __ext().FileAcceptStop(); },
+  FileState: function(){ return __ext().FileState(); },
+  FileHistory: function(){ return __ext().FileHistory(); },
+  FileSaveDir: function(){ return __ext().FileSaveDir(); },
+  FileOpenDir: function(){ return __ext().FileOpenDir(); },
   // ---- Scripting.FileSystemObject ----
   GetSpecialFolder: function(n){ return __ext().GetSpecialFolder(n); },
   GetTempName: function(){ return __ext().GetTempName(); },

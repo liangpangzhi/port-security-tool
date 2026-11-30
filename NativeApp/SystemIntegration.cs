@@ -15,7 +15,7 @@ namespace PortSecurityTool
         private const string ValueName = "NetworkPortSecurityTool";
         private const string TaskName = "NetworkPortSecurityTool";
 
-        public const string WindowTitle = "网络信息采集和端口管理工具 1.0版";
+        public const string WindowTitle = "网络信息采集和端口管理工具 2.0版";
 
         public static string StartupCommand()
         {

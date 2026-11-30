@@ -5,15 +5,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <AssemblyName>PortSecurityTool</AssemblyName>
     <RootNamespace>PortSecurityTool</RootNamespace>
-    <Product>网络信息采集和端口管理工具（1.0版）</Product>
-    <AssemblyTitle>网络信息采集和端口管理工具（1.0版）</AssemblyTitle>
+    <Product>网络信息采集和端口管理工具（2.0版）</Product>
+    <AssemblyTitle>网络信息采集和端口管理工具（2.0版）</AssemblyTitle>
     <Company>成都铁路局集团公司党校（职工培训基地）设备信息科</Company>
     <Copyright>Copyright © 2026 成都铁路局集团公司党校（职工培训基地）设备信息科</Copyright>
-    <Description>内网终端信息采集与高危端口管理工具</Description>
-    <Version>1.0.0</Version>
-    <InformationalVersion>1.0.0</InformationalVersion>
-    <AssemblyVersion>1.0.0.0</AssemblyVersion>
-    <FileVersion>1.0.0.0</FileVersion>
+    <Description>内网终端信息采集与高危端口管理工具，支持点对点远程协助与文件传输</Description>
+    <Version>2.0.0</Version>
+    <InformationalVersion>2.0.0</InformationalVersion>
+    <AssemblyVersion>2.0.0.0</AssemblyVersion>
+    <FileVersion>2.0.0.0</FileVersion>
     <Nullable>disable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
@@ -42,14 +42,8 @@
     <EmbeddedResource Include="app.ico" />
     <EmbeddedResource Include="subnetdesk-remote.zip" LogicalName="PortSecurityTool.subnetdesk-remote.zip" Condition="'$(EmbedRemote)' == 'true'" />
     <Compile Remove="clicktest/**/*.cs" />
-    <Compile Remove="probe/**/*.cs" />
-    <Compile Remove="apiprobe/**/*.cs" />
     <Compile Remove="build/**/*.cs" />
     <Compile Remove="build_html.js" />
-    <EmbeddedResource Remove="probe/**/*" />
-    <None Remove="probe/**/*" />
-    <None Remove="apiprobe/**/*" />
-    <EmbeddedResource Remove="apiprobe/**/*" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="System.Management" Version="11.0.0" />

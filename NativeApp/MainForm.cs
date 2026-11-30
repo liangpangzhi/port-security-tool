@@ -19,6 +19,7 @@ namespace PortSecurityTool
         private bool _trayHintShown;
         private readonly bool _startMinimized;
         private Timer _syncTimer;
+        private Timer _acceptGuardTimer;
         private volatile bool _syncing;
 
         internal WebBrowser Browser { get { return _browser; } }
@@ -49,6 +50,8 @@ namespace PortSecurityTool
                 Math.Max(0, (Screen.PrimaryScreen.Bounds.Height - h) / 2));
 
             _bridge = new Bridge(this);
+            // 文件传输的接收确认弹窗需要主窗体句柄
+            FileTransfer.AttachForm(this);
             _browser = new WebBrowser
             {
                 Dock = DockStyle.Fill,
@@ -70,6 +73,55 @@ namespace PortSecurityTool
             // 数据上传：启动局域网代理（供服务端扫描拉取）与自动上传定时器
             try { if (LanAgent.Enabled) LanAgent.Start(); } catch { }
             RestoreApiSync();
+
+            // 远程桌面：随主程序启动自动拉起 SubnetDesk 接受端并常驻。
+            // 接受方无需任何界面操作；对方发起连接时，SubnetDesk 自动弹窗，点「同意」即可。
+            if (EmbeddedRemote.AutoAccept) StartAcceptGuard();
+        }
+
+        // ---------------- 远程桌面接受端守护 ----------------
+        private const int AcceptGuardIntervalMs = 3000;
+        private static readonly object _acceptGuardLock = new object();
+        private static volatile bool s_exiting;
+
+        /// <summary>
+        /// 启动接受端并挂载守护：定期检测 SubnetDesk 是否存活，被关闭后自动重新拉起。
+        /// 首次拉起放在后台线程执行，避免解压内置客户端阻塞首屏。
+        /// </summary>
+        private void StartAcceptGuard()
+        {
+            Task.Run(delegate { EnsureAcceptRunning(); });
+
+            try
+            {
+                if (_acceptGuardTimer == null)
+                {
+                    _acceptGuardTimer = new Timer { Interval = AcceptGuardIntervalMs };
+                    _acceptGuardTimer.Tick += AcceptGuardTick;
+                }
+                if (!_acceptGuardTimer.Enabled) _acceptGuardTimer.Start();
+            }
+            catch { }
+        }
+
+        private void AcceptGuardTick(object sender, EventArgs e)
+        {
+            if (_reallyExit) return;
+            Task.Run(delegate { EnsureAcceptRunning(); });
+        }
+
+        private static void EnsureAcceptRunning()
+        {
+            // 加锁避免定时器节拍与启动任务并发时重复拉起多个实例
+            if (!System.Threading.Monitor.TryEnter(_acceptGuardLock)) return;
+            try
+            {
+                if (s_exiting) return;
+                if (EmbeddedRemote.IsRunning()) return;
+                EmbeddedRemote.Open("");   // 无 target：作为接受端待连接
+            }
+            catch { }
+            finally { System.Threading.Monitor.Exit(_acceptGuardLock); }
         }
 
         // ---------------- 托盘 ----------------
@@ -110,7 +162,7 @@ namespace PortSecurityTool
 
         public void HideToTray()
         {
-            try { EmbeddedRemote.CloseAll(); } catch { }
+            // 最小化到托盘时保持 SubnetDesk 接受端常驻，对方仍可发起远程请求。
             try
             {
                 Hide();
@@ -136,6 +188,9 @@ namespace PortSecurityTool
         public void RealExit()
         {
             _reallyExit = true;
+            s_exiting = true;
+            // 先停守护，避免退出过程中又把 SubnetDesk 拉起
+            try { if (_acceptGuardTimer != null) _acceptGuardTimer.Stop(); } catch { }
             try { EmbeddedRemote.CloseAll(); } catch { }
             try { if (_syncTimer != null) _syncTimer.Stop(); } catch { }
             try { LanAgent.Stop(); } catch { }
@@ -283,13 +338,21 @@ namespace PortSecurityTool
             try
             {
                 InvokeJs("typeof rdpTick==='function' && rdpTick();");
-                if (!NetDiscovery.Scanning && !RdpClient.Pending)
+                InvokeJs("typeof fileTick==='function' && fileTick();");
+                if (!NetDiscovery.Scanning && !RdpClient.Pending && !FileTransfer.HasActiveTask)
                 {
                     _rdpTimer.Stop();
                     InvokeJs("typeof rdpTick==='function' && rdpTick();");   // 补最后一帧
+                    InvokeJs("typeof fileTick==='function' && fileTick();");
                 }
             }
             catch { }
+        }
+
+        /// <summary>文件传输开始/结束时由桥接层调用，驱动宿主定时刷新。</summary>
+        public void NotifyFileTaskChanged()
+        {
+            try { BeginRdpTicks(); } catch { }
         }
 
         private void InvokeJs(string script)
