@@ -399,18 +399,19 @@ namespace PortSecurityTool
 
         /// <summary>
         /// 把 RustDesk 原生界面嵌入到远程桌面页容器。
-        /// 参数为容器在窗体客户区的位置与尺寸（HTML 计算后传入）。
+        /// 参数为容器在窗体客户区的位置与尺寸（HTML 计算后传入），
+        /// scale 为 HTML 坐标与原生设备像素的比例（由页面内的探针自动测出）。
         /// </summary>
-        public string RdpEmbedAttach(int x, int y, int w, int h)
+        public string RdpEmbedAttach(int x, int y, int w, int h, double scale)
         {
-            try { return _form.RdpEmbedAttach(x, y, w, h); }
+            try { return _form.RdpEmbedAttach(x, y, w, h, scale); }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 
         /// <summary>容器位置/尺寸变化后同步 RustDesk 界面。</summary>
-        public string RdpEmbedMove(int x, int y, int w, int h)
+        public string RdpEmbedMove(int x, int y, int w, int h, double scale)
         {
-            try { _form.RdpEmbedMove(x, y, w, h); return "OK|"; }
+            try { _form.RdpEmbedMove(x, y, w, h, scale); return "OK|"; }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 

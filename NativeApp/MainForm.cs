@@ -17,6 +17,9 @@ namespace PortSecurityTool
         private Panel _rdpHost;
         // 远程桌面容器顶部的客户端风格标题条（覆盖 RustDesk 自绘标题栏的位置）
         private Panel _rdpBar;
+        // 容器是否已挂载到「远程桌面」页的可见位置。
+        // 挂载后守护逻辑绝不能再把容器挪走，否则页面会变成空白。
+        private bool _rdpMounted;
         private Timer _rdpAlignTimer;
 
         private static readonly Font RdpBarTitleFont =
@@ -35,11 +38,17 @@ namespace PortSecurityTool
 
         internal WebBrowser Browser { get { return _browser; } }
 
+        // 启动后直接进入「远程桌面」页（命令行 --rdp）
+        private readonly bool _startOnRdp;
+
         public MainForm() : this(false) { }
 
-        public MainForm(bool startMinimized)
+        public MainForm(bool startMinimized) : this(startMinimized, false) { }
+
+        public MainForm(bool startMinimized, bool startOnRdp)
         {
             _startMinimized = startMinimized;
+            _startOnRdp = startOnRdp;
 
             Text = SystemIntegration.WindowTitle;
             try
@@ -117,9 +126,47 @@ namespace PortSecurityTool
         {
             if (_reallyExit) return;
             Task.Run(delegate { EnsureAcceptRunning(); });
+            // RustDesk 启动后会自己弹出主窗口，这里把它收进隐藏宿主，
+            // 用户就不会看到独立的 RustDesk 窗口。
+            AdoptRustDeskWindow();
         }
 
-        private static void EnsureAcceptRunning()
+        /// <summary>
+        /// RustDesk 启动后主窗口会立刻显示在桌面上（这是它作为接受端能弹窗同意的前提）。
+        /// 3 秒一次的守护节拍会留下 1~2 秒空窗，用户会看到独立窗口弹出；
+        /// 这里在拉起后高频轮询几十秒，窗口一出现就立刻收进宿主，把闪现压到几十毫秒。
+        /// </summary>
+        private void StartRustDeskAdoptWatcher()
+        {
+            Task.Run(delegate
+            {
+                try
+                {
+                    var sw = System.Diagnostics.Stopwatch.StartNew();
+                    while (sw.Elapsed.TotalSeconds < 45)
+                    {
+                        if (_reallyExit || s_exiting) return;
+
+                        bool found = false;
+                        try { found = RemoteEmbed.LocateMainWindow() != IntPtr.Zero; }
+                        catch { }
+
+                        if (found)
+                        {
+                            // 收拢到宿主（内部会切到 UI 线程执行）
+                            AdoptRustDeskWindow();
+                            // 再多守一会儿，防止 RustDesk 自己的窗口管理器把窗口弹回桌面
+                            System.Threading.Thread.Sleep(1500);
+                            continue;
+                        }
+                        System.Threading.Thread.Sleep(20);
+                    }
+                }
+                catch { }
+            });
+        }
+
+        private void EnsureAcceptRunning()
         {
             // 加锁避免定时器节拍与启动任务并发时重复拉起多个实例
             if (!System.Threading.Monitor.TryEnter(_acceptGuardLock)) return;
@@ -127,10 +174,89 @@ namespace PortSecurityTool
             {
                 if (s_exiting) return;
                 if (EmbeddedRemote.IsRunning()) return;
-                EmbeddedRemote.Open("");   // 无 target：作为接受端待连接
+                EmbeddedRemote.TraceLog("守护触发拉起 Open(\"\")");
+                string r = EmbeddedRemote.Open("");   // 无 target：作为接受端待连接
+                EmbeddedRemote.TraceLog("守护拉起结果: " + r);
+                // 新拉起时立刻开启高频收拢，避免 RustDesk 主窗口在桌面上闪现
+                if (r.StartsWith("OK", StringComparison.Ordinal))
+                    StartRustDeskAdoptWatcher();
+            }
+            catch (Exception ex) { EmbeddedRemote.TraceLog("EnsureAcceptRunning 异常: " + ex); }
+            finally { System.Threading.Monitor.Exit(_acceptGuardLock); }
+        }
+
+        /// <summary>
+        /// 把 RustDesk 主窗口「收」进客户端的隐藏宿主，避免它在桌面上弹出独立窗口。
+        /// RustDesk 启动时一定会显示自己的主窗口（这是它作为接受端能弹窗同意的前提），
+        /// 但我们不希望用户看到那个独立窗口，所以启动后立刻把它嵌入隐藏宿主，
+        /// 等用户进入「远程桌面」页时再把宿主显示出来。
+        /// </summary>
+        private void AdoptRustDeskWindow()
+        {
+            try
+            {
+                if (InvokeRequired) { BeginInvoke(new Action(AdoptRustDeskWindow)); return; }
+                if (_reallyExit) return;
+
+                IntPtr hwnd = RemoteEmbed.LocateMainWindow();
+                if (hwnd == IntPtr.Zero) return;
+
+                // 记住这个句柄，后续一律复用，避免误抓「接受连接」之类的弹窗
+                RemoteEmbed.RememberMainWindow(hwnd);
+
+                // 用一个真实存在但移到屏幕外的宿主承载它。
+                // 不能隐藏宿主：Windows 会连带隐藏其子窗口，
+                // RustDesk 的 Flutter 渲染面随之失效，之后再显示只会是空白。
+                // 移到屏幕外则窗口始终 vis=True，既不丢渲染面，也不在桌面上露面。
+                EnsureRdpHost();
+                if (_rdpHost == null) return;
+
+                // 已经挂到「远程桌面」页上了：这时只做保活（尺寸跟随容器、保持可见），
+                // 绝不能把容器挪回屏幕外——否则页面里的 RustDesk 会立刻变成空白。
+                if (_rdpMounted && RemoteEmbed.IsEmbedded)
+                {
+                    RemoteEmbed.Resize(_rdpHost.ClientSize.Width, _rdpHost.ClientSize.Height);
+                    return;
+                }
+                _rdpMounted = false;
+
+                _rdpHost.Bounds = new Rectangle(-32000, -32000, 800, 600);
+                _rdpHost.Show();
+                RemoteEmbed.Embed(_rdpHost.Handle, 800, 600);
+                _rdpBar.Visible = false;
             }
             catch { }
-            finally { System.Threading.Monitor.Exit(_acceptGuardLock); }
+        }
+
+        /// <summary>创建远程桌面宿主面板（幂等）。</summary>
+        private void EnsureRdpHost()
+        {
+            try
+            {
+                if (_rdpHost != null) return;
+                if (InvokeRequired) { BeginInvoke(new Action(EnsureRdpHost)); return; }
+
+                _rdpHost = new Panel
+                {
+                    BackColor = Color.FromArgb(8, 18, 31),
+                    Dock = DockStyle.None,
+                    Visible = false
+                };
+                Controls.Add(_rdpHost);
+
+                // 顶部标题条：压在 RustDesk 自绘标题栏的位置上，与客户端配色一致
+                _rdpBar = new Panel
+                {
+                    BackColor = Color.FromArgb(11, 26, 43),
+                    Dock = DockStyle.None,
+                    Visible = false
+                };
+                _rdpBar.Paint += RdpBarPaint;
+                _rdpHost.Controls.Add(_rdpBar);
+
+                _rdpHost.BringToFront();
+            }
+            catch { }
         }
 
         // ---------------- 托盘 ----------------
@@ -336,59 +462,61 @@ namespace PortSecurityTool
 
         /// <summary>
         /// 把 RustDesk 主窗口嵌入到远程桌面页的容器。
-        /// x/y/w/h 为容器在窗体客户区中的坐标，由 HTML 页面计算后传入。
+        /// x/y/w/h 为容器在窗体客户区中的坐标（设备像素），由 HTML 页面计算后传入。
         /// </summary>
-        internal string RdpEmbedAttach(int x, int y, int w, int h)
+        internal string RdpEmbedAttach(int x, int y, int w, int h, double scale)
         {
             try
             {
                 if (InvokeRequired)
                 {
                     string result = "ERR|尚未就绪";
-                    BeginInvoke(new Action(() => { result = RdpEmbedAttach(x, y, w, h); }));
+                    BeginInvoke(new Action(() => { result = RdpEmbedAttach(x, y, w, h, scale); }));
                     System.Threading.Thread.Sleep(80);
                     return result;
                 }
 
                 if (_rdpHost == null)
                 {
-                    _rdpHost = new Panel
-                    {
-                        BackColor = Color.FromArgb(8, 18, 31),
-                        Dock = DockStyle.None,
-                        Visible = false
-                    };
-                    Controls.Add(_rdpHost);
-
-                    // 顶部标题条：压在 RustDesk 自绘标题栏的位置上，与客户端配色一致
-                    _rdpBar = new Panel
-                    {
-                        BackColor = Color.FromArgb(11, 26, 43),
-                        Dock = DockStyle.None,
-                        Visible = false
-                    };
-                    _rdpBar.Paint += RdpBarPaint;
-                    _rdpHost.Controls.Add(_rdpBar);
-
-                    _rdpHost.BringToFront();
+                    EnsureRdpHost();
+                    if (_rdpHost == null)
+                        return "ERR|远程桌面容器创建失败";
                 }
 
                 if (w < 200 || h < 160)
                     return "ERR|容器尺寸过小（" + w + "×" + h + "）";
 
-                _rdpHost.Bounds = new Rectangle(x, y, w, h);
+                // HTML 给的是页面内坐标，这里按页面探测出的比例换算成设备像素。
+                // 不能直接用系统 DPI：内嵌 WebBrowser 的渲染缩放与系统 DPI 未必一致，
+                // 多乘或少乘一次都会让容器偏移、界面被裁切。
+                double sc = (scale <= 0.01 || scale > 4) ? 1.0 : scale;
+                EmbeddedRemote.TraceLog("Attach html=(" + x + "," + y + "," + w + "," + h + ") scale=" + scale);
+                int dx = (int)Math.Round(x * sc);
+                int dy = (int)Math.Round(y * sc);
+                int dw = (int)Math.Round(w * sc);
+                int dh = (int)Math.Round(h * sc);
+
+                _rdpHost.Bounds = new Rectangle(dx, dy, dw, dh);
                 _rdpHost.Show();
                 _rdpHost.BringToFront();
+                // 立即同步布局，保证随后的 SetParent/MoveWindow 用到的是最新几何
+                _rdpHost.PerformLayout();
+                _rdpHost.Update();
 
-                string r = RemoteEmbed.Embed(_rdpHost.Handle, w, h);
+                string r = RemoteEmbed.Embed(_rdpHost.Handle, dw, dh);
 
                 if (r.StartsWith("OK", StringComparison.Ordinal))
                 {
+                    // 宿主面板之前可能是隐藏状态（RustDesk 启动后被收进去的），
+                    // Windows 会连带隐藏其子窗口，这里显式显示并重绘 RustDesk。
+                    RemoteEmbed.Refresh(dw, dh);
+                    // 标记为已挂载：守护逻辑此后不再挪动容器
+                    _rdpMounted = true;
                     // 让客户端标题条正好盖住被裁掉的 RustDesk 标题栏
                     int th = RemoteEmbed.TitleHeight;
                     if (th > 0)
                     {
-                        _rdpBar.Bounds = new Rectangle(0, 0, w, th);
+                        _rdpBar.Bounds = new Rectangle(0, 0, dw, th);
                         _rdpBar.Visible = true;
                         _rdpBar.Invalidate();
                     }
@@ -400,8 +528,11 @@ namespace PortSecurityTool
                 }
                 else
                 {
+                    _rdpMounted = false;
                     _rdpBar.Visible = false;
-                    _rdpHost.Hide();
+                    // 不能 Hide：隐藏宿主会让 RustDesk 的 Flutter 渲染面失效。
+                    // 移到屏幕外，既不显示在页面上，也不丢渲染面。
+                    _rdpHost.Bounds = new Rectangle(-32000, -32000, 800, 600);
                 }
 
                 if (_rdpAlignTimer == null)
@@ -442,24 +573,29 @@ namespace PortSecurityTool
         }
 
         /// <summary>容器尺寸/位置变化后同步 RustDesk 窗口。</summary>
-        internal void RdpEmbedMove(int x, int y, int w, int h)
+        internal void RdpEmbedMove(int x, int y, int w, int h, double scale)
         {
             try
             {
-                if (InvokeRequired) { BeginInvoke(new Action(() => RdpEmbedMove(x, y, w, h))); return; }
+                if (InvokeRequired) { BeginInvoke(new Action(() => RdpEmbedMove(x, y, w, h, scale))); return; }
                 if (_rdpHost == null || !_rdpHost.Visible) return;
-                _rdpHost.Bounds = new Rectangle(x, y, w, h);
+                double sc = (scale <= 0.01 || scale > 4) ? 1.0 : scale;
+                int dx = (int)Math.Round(x * sc);
+                int dy = (int)Math.Round(y * sc);
+                int dw = (int)Math.Round(w * sc);
+                int dh = (int)Math.Round(h * sc);
+                _rdpHost.Bounds = new Rectangle(dx, dy, dw, dh);
                 if (_rdpBar != null && _rdpBar.Visible)
-                    _rdpBar.Bounds = new Rectangle(0, 0, w, _rdpBar.Height);
-                RemoteEmbed.Resize(w, h);
+                    _rdpBar.Bounds = new Rectangle(0, 0, dw, _rdpBar.Height);
+                RemoteEmbed.Resize(dw, dh);
             }
             catch { }
         }
 
         /// <summary>
-        /// 离开远程桌面页：只隐藏容器面板，不解除嵌入。
-        /// 实测把 RustDesk 窗口隐藏 / 脱离后，其 Flutter 渲染面会丢失，
-        /// 再次进入页面只会出现空白；保持窗口留在容器里、仅隐藏容器即可正常复原。
+        /// 离开远程桌面页：把宿主面板移到屏幕外，不解除嵌入。
+        /// 实测隐藏宿主面板 / 脱离嵌入都会让 RustDesk 的 Flutter 渲染面丢失，
+        /// 再次进入页面只会出现空白；移到屏幕外则窗口保持可见状态，渲染面不失效。
         /// 真正脱离（还原为独立窗口）只在程序退出时进行。
         /// </summary>
         internal void RdpEmbedDetach()
@@ -469,7 +605,10 @@ namespace PortSecurityTool
                 if (InvokeRequired) { BeginInvoke(new Action(RdpEmbedDetach)); return; }
                 if (_rdpAlignTimer != null) _rdpAlignTimer.Stop();
                 if (_rdpBar != null) _rdpBar.Visible = false;
-                if (_rdpHost != null) _rdpHost.Hide();
+                // 已离开页面：解除挂载标记，守护逻辑恢复「把容器收在屏幕外」的行为
+                _rdpMounted = false;
+                // 移到屏幕外而不是隐藏：隐藏会让子窗口的渲染面失效
+                if (_rdpHost != null) _rdpHost.Bounds = new Rectangle(-32000, -32000, 800, 600);
             }
             catch { }
         }
@@ -542,6 +681,19 @@ namespace PortSecurityTool
                     {
                         "typeof log==='function' && log('原生桥接层不可用，请检查运行环境。','err');"
                     });
+
+                // 启动即进入远程桌面页：让页面完成挂载，RustDesk 界面直接就绪
+                if (_startOnRdp)
+                {
+                    try
+                    {
+                        _browser.Document.InvokeScript("eval", new object[]
+                        {
+                            "typeof go==='function' && go('rdp');"
+                        });
+                    }
+                    catch { }
+                }
             }
             catch { }
         }

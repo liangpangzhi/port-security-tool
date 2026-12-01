@@ -11,6 +11,7 @@ namespace PortSecurityTool
     {
         private const string SkipElevateArg = "--no-reelevate";
         private const string MinimizedArg = "--minimized";
+        private const string RdpArg = "--rdp";
 
         private static bool IsElevated()
         {
@@ -25,11 +26,12 @@ namespace PortSecurityTool
         [STAThread]
         private static void Main(string[] args)
         {
-            bool skipElevate = false, startMinimized = false;
+            bool skipElevate = false, startMinimized = false, startOnRdp = false;
             foreach (var a in args)
             {
                 if (string.Equals(a, SkipElevateArg, StringComparison.OrdinalIgnoreCase)) skipElevate = true;
                 else if (string.Equals(a, MinimizedArg, StringComparison.OrdinalIgnoreCase)) startMinimized = true;
+                else if (string.Equals(a, RdpArg, StringComparison.OrdinalIgnoreCase)) startOnRdp = true;
             }
 
             // 强制管理员运行：清单已声明 requireAdministrator，这里再做一次兜底，
@@ -41,7 +43,9 @@ namespace PortSecurityTool
                     var psi = new ProcessStartInfo
                     {
                         FileName = Application.ExecutablePath,
-                        Arguments = SkipElevateArg + (startMinimized ? " " + MinimizedArg : ""),
+                        Arguments = SkipElevateArg
+                            + (startMinimized ? " " + MinimizedArg : "")
+                            + (startOnRdp ? " " + RdpArg : ""),
                         UseShellExecute = true,
                         Verb = "runas"
                     };
@@ -83,7 +87,7 @@ namespace PortSecurityTool
                 return;
             }
 
-            Application.Run(new MainForm(startMinimized));
+            Application.Run(new MainForm(startMinimized, startOnRdp));
         }
     }
 }

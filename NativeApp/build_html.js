@@ -76,8 +76,8 @@ var __host = {
   // ---- 远程桌面（RustDesk / 发起申请；接受端随主程序带界面常驻）----
   OpenRustDesk: function(target){ return __ext().OpenRustDesk(target || ""); },
   CloseRustDesk: function(){ return __ext().CloseRustDesk(); },
-  RdpEmbedAttach: function(x,y,w,h){ return __ext().RdpEmbedAttach(x,y,w,h); },
-  RdpEmbedMove: function(x,y,w,h){ return __ext().RdpEmbedMove(x,y,w,h); },
+  RdpEmbedAttach: function(x,y,w,h,scale){ return __ext().RdpEmbedAttach(x,y,w,h, scale === undefined ? 1 : scale); },
+  RdpEmbedMove: function(x,y,w,h,scale){ return __ext().RdpEmbedMove(x,y,w,h, scale === undefined ? 1 : scale); },
   RdpEmbedDetach: function(){ return __ext().RdpEmbedDetach(); },
   LocalIPv4: function(){ return __ext().LocalIPv4(); },
   LocalIPs: function(){ return __ext().LocalIPs(); },

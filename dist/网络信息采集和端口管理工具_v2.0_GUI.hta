@@ -852,19 +852,16 @@ var _rdpEmbedActive = false;
 var _rdpEmbedRetry = 0;
 
 // 计算嵌入容器相对 WebBrowser 客户区的位置与尺寸
+// 注意：getBoundingClientRect() 返回的已是相对视口的 CSS 像素坐标，
+// 再叠加 scrollLeft/scrollTop 会重复计算导致偏移，这里直接使用即可。
+// CSS 像素 → 设备像素的换算由原生侧按系统 DPI 完成。
 function rdpEmbedRect(){
   var slot = $("rdpEmbedSlot");
   if (!slot) return null;
   var r = slot.getBoundingClientRect();
-  var de = document.documentElement || document.body;
-  var sl = de.scrollLeft || 0, st = de.scrollTop || 0;
-  var content = $("content");
-  // #content 自身可滚动，需减去它的滚动偏移
-  var cl = content ? (content.scrollLeft || 0) : 0;
-  var ct = content ? (content.scrollTop || 0) : 0;
   return {
-    x: Math.round(r.left + sl - cl),
-    y: Math.round(r.top + st - ct),
+    x: Math.round(r.left),
+    y: Math.round(r.top),
     w: Math.round(r.width),
     h: Math.round(r.height)
   };

@@ -555,6 +555,9 @@ pre.console {
         </div>
       </div>
 
+      <!-- DPI/缩放探针：用于自动测出 getBoundingClientRect() 与原生设备像素的比例 -->
+      <div id="rdpScaleProbe" style="position:absolute;left:-9999px;top:0;width:200px;height:10px;visibility:hidden;pointer-events:none"></div>
+
       <!-- ============ 数据上传 ============ -->
       <div class="page" id="p-collect">
         <div class="page-head"><h2>数据上传</h2><p>本机采集数据自动上传到局域网服务端：服务端扫描到本机后即可直接拉取最新快照，大屏实时汇总。</p></div>
@@ -852,21 +855,32 @@ var _rdpEmbedActive = false;
 var _rdpEmbedRetry = 0;
 
 // 计算嵌入容器相对 WebBrowser 客户区的位置与尺寸
+// 注意：getBoundingClientRect() 返回的坐标已由 IE 按当前 DPI / 缩放处理，
+// 与原生侧控件布局所用的设备像素比例未必是 1:1，因此这里同时探测一个比例，
+// 交给原生侧换算，避免容器偏移、界面被裁切。
+// （CSS 像素 → 设备像素的换算由原生侧按该比例完成。）
+function rdpEmbedScale(){
+  var probe = $("rdpScaleProbe");
+  if (!probe) return 1;
+  var cssW = probe.offsetWidth;                      // CSS 布局宽度（整数 CSS 像素）
+  var rectW = probe.getBoundingClientRect().width;   // 实际渲染宽度（可能已按 DPI 放大）
+  if (!cssW || !rectW) return 1;
+  var s = rectW / cssW;
+  // 防御异常值：比例应落在 0.5 ~ 4 之间
+  if (s < 0.5 || s > 4) return 1;
+  return s;
+}
+
 function rdpEmbedRect(){
   var slot = $("rdpEmbedSlot");
   if (!slot) return null;
   var r = slot.getBoundingClientRect();
-  var de = document.documentElement || document.body;
-  var sl = de.scrollLeft || 0, st = de.scrollTop || 0;
-  var content = $("content");
-  // #content 自身可滚动，需减去它的滚动偏移
-  var cl = content ? (content.scrollLeft || 0) : 0;
-  var ct = content ? (content.scrollTop || 0) : 0;
   return {
-    x: Math.round(r.left + sl - cl),
-    y: Math.round(r.top + st - ct),
+    x: Math.round(r.left),
+    y: Math.round(r.top),
     w: Math.round(r.width),
-    h: Math.round(r.height)
+    h: Math.round(r.height),
+    s: rdpEmbedScale()
   };
 }
 
@@ -882,7 +896,7 @@ function rdpEmbedAttach(){
   rdpLaunchRustDesk("");
   var rc = rdpEmbedRect();
   if (!rc) return;
-  var r = apiSplit(wsh.RdpEmbedAttach(rc.x, rc.y, rc.w, rc.h));
+  var r = apiSplit(wsh.RdpEmbedAttach(rc.x, rc.y, rc.w, rc.h, rc.s));
   var st = $("rdpEmbedStatus");
   var ph = $("rdpEmbedPlaceholder");
   if (r[0] === "OK") {
@@ -910,7 +924,7 @@ function rdpEmbedSync(){
   if (!_rdpEmbedActive || !hasNative("RdpEmbedMove")) return;
   var rc = rdpEmbedRect();
   if (!rc) return;
-  wsh.RdpEmbedMove(rc.x, rc.y, rc.w, rc.h);
+  wsh.RdpEmbedMove(rc.x, rc.y, rc.w, rc.h, rc.s);
 }
 
 // 离开远程桌面页：隐藏容器（RustDesk 窗口保留在容器内，避免渲染面丢失）

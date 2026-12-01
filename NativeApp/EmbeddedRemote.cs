@@ -26,16 +26,42 @@ namespace PortSecurityTool
         private const string DirectPort = "21118";
         private const string ProcessName = "rustdesk";
         private static readonly object _lock = new object();
-        // 进程路径有时因权限不可读；用启动标记+启动时间兜底，避免守护误判后重复拉起。
-        private static volatile bool s_launched;
-        private static DateTime s_launchTimeUtc;
+
+        /// <summary>
+        /// 运行日志：记录 RustDesk 拉起 / 嵌入等关键动作，便于排查远程桌面问题。
+        /// 写入 %LOCALAPPDATA%\PortSecurityTool\rdp-debug.log（超过 256KB 自动清空）。
+        /// </summary>
+        internal static void TraceLog(string msg)
+        {
+            try
+            {
+                string dir = Path.Combine(
+                    Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData),
+                    "PortSecurityTool");
+                Directory.CreateDirectory(dir);
+                string file = Path.Combine(dir, "rdp-debug.log");
+                try
+                {
+                    var fi = new FileInfo(file);
+                    if (fi.Exists && fi.Length > 256 * 1024) fi.Delete();
+                }
+                catch { }
+                File.AppendAllText(file,
+                    DateTime.Now.ToString("HH:mm:ss.fff") + " " + msg + Environment.NewLine);
+            }
+            catch { }
+        }
 
         private static bool IsProcessOurs(Process p, string path)
         {
+            // 路径可读：按目录归属判断
             if (path.Length > 0) return IsOwnedPath(path);
-            if (!s_launched) return false;
-            try { return p.StartTime.ToUniversalTime() >= s_launchTimeUtc.AddSeconds(-2); }
-            catch { return true; }
+            // 路径读不到（权限不足 / 进程已退出）：无法证明不是我们的，
+            // 此时按「已在运行」处理。误判的代价仅是不再自动拉起；
+            // 反过来误判成「没运行」会让守护反复重启 RustDesk，
+            // 而 RustDesk 是单实例应用，每次重启请求都会把已有实例的
+            // 主窗口激活到前台，造成独立窗口反复弹出。
+            return true;
         }
 
         /// <summary>是否随主程序启动自动拉起 RustDesk 接受端（默认开启）。</summary>
@@ -94,7 +120,10 @@ namespace PortSecurityTool
                 // RustDesk 是单实例应用，重复启动会让新实例接管界面，
                 // 已嵌入客户端页面的窗口被顶掉，导致嵌入失效。
                 if (ip.Length == 0 && IsRunning())
+                {
+                    TraceLog("Open: 已在运行，跳过启动");
                     return "OK|RustDesk 已在运行（接受端常驻，对方申请后弹出确认窗口）";
+                }
 
                 string externalDir = Path.Combine(AppContext.BaseDirectory, "remote", "RustDesk");
                 string externalExe = Path.Combine(externalDir, "rustdesk.exe");
@@ -110,6 +139,7 @@ namespace PortSecurityTool
             }
             catch (Exception ex)
             {
+                TraceLog("Open 异常: " + ex);
                 return "ERR|启动 RustDesk 失败：" + ex.Message;
             }
         }
@@ -136,8 +166,7 @@ namespace PortSecurityTool
             }
 
             Process started = Process.Start(psi);
-            s_launched = true;
-            s_launchTimeUtc = DateTime.UtcNow;
+            TraceLog("Launch 完成 exe=" + exe + " pid=" + (started == null ? 0 : started.Id));
             if (started != null) { try { started.Dispose(); } catch { } }
             return "OK|已启动 RustDesk 远程桌面" +
                    (ip.Length > 0 ? "，正在连接：" + ip : "（接受端已启动，申请后弹出确认窗口）");
@@ -169,7 +198,6 @@ namespace PortSecurityTool
                     }
                 }
 
-                s_launched = false;
                 return killed > 0
                     ? "OK|已关闭 RustDesk（" + killed + " 个进程）"
                     : "OK|RustDesk 未在运行";

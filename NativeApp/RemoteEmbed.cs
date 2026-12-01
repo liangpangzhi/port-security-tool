@@ -21,6 +21,12 @@ namespace PortSecurityTool
         private static int _pid;                         // 对应进程 ID
         private static IntPtr _host = IntPtr.Zero;       // 当前容器句柄
         private static bool _captionStripped;             // 是否动过原生窗口样式
+        private static IntPtr _mainHwnd = IntPtr.Zero;    // RustDesk 主窗口（启动时确认）
+
+        [DllImport("user32.dll")] private static extern bool GetWindowRect(IntPtr hWnd, out RECT lpRect);
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct RECT { public int Left, Top, Right, Bottom; }
 
         private delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);
 
@@ -39,6 +45,8 @@ namespace PortSecurityTool
         [DllImport("user32.dll")] private static extern bool MoveWindow(IntPtr hWnd, int x, int y, int w, int h, bool repaint);
         [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr hWnd, int cmd);
         [DllImport("user32.dll")] private static extern bool SetWindowPos(IntPtr hWnd, IntPtr after, int x, int y, int w, int h, uint flags);
+        [DllImport("user32.dll")] private static extern bool IsIconic(IntPtr hWnd);
+        [DllImport("user32.dll")] private static extern bool RedrawWindow(IntPtr hWnd, IntPtr update, IntPtr region, uint flags);
 
         [DllImport("user32.dll", EntryPoint = "GetWindowLongW")]
         private static extern int GetWindowLong32(IntPtr hWnd, int nIndex);
@@ -67,12 +75,18 @@ namespace PortSecurityTool
         private const long WS_EX_TOOLWINDOW = 0x00000080L;
         private const long WS_EX_DLGMODALFRAME = 0x00000001L;
         private const long WS_EX_WINDOWEDGE = 0x00000100L;
+        // 弹窗 / 子窗口位：SetParent 后必须把 WS_POPUP 换成 WS_CHILD，
+        // 否则窗口在系统眼里仍是独立弹窗：不受父容器裁剪、不随父容器隐藏，
+        // 还会被 RustDesk 自己的窗口管理器重新弹回桌面。
+        private const long WS_POPUP = 0x80000000L;
+        private const long WS_CHILD = 0x40000000L;
 
         private const uint SWP_NOSIZE = 0x0001;
         private const uint SWP_NOMOVE = 0x0002;
         private const uint SWP_NOZORDER = 0x0004;
         private const uint SWP_NOACTIVATE = 0x0010;
         private const uint SWP_FRAMECHANGED = 0x0020;
+        private const uint SWP_SHOWWINDOW = 0x0040;
 
         private static IntPtr GetWindowLongPtrSafe(IntPtr hWnd, int nIndex)
         {
@@ -121,7 +135,45 @@ namespace PortSecurityTool
         /// </summary>
         public static bool StripNativeCaption = false;
 
-        /// <summary>窗口当前是否还带标题栏。</summary>
+        /// <summary>
+        /// SetParent 之后把窗口从「顶层弹窗」切换为「子窗口」。
+        /// 这是跨进程嵌入的关键：Win32 规定 SetParent 不会自动修改 WS_POPUP / WS_CHILD 位，
+        /// 若不手动切换，RustDesk 窗口仍被系统当作独立弹窗处理：
+        ///   · 不会随客户端容器一起隐藏（客户端最小化后它还留在桌面上）
+        ///   · 不会被容器裁剪（尺寸对不齐，看起来「显示不完整」）
+        ///   · RustDesk 自身的窗口管理器仍会把它重新弹到前台
+        /// </summary>
+        private static void ApplyChildStyle(IntPtr hwnd)
+        {
+            try
+            {
+                long style = GetWindowLongPtrSafe(hwnd, GWL_STYLE).ToInt64();
+                if ((style & WS_CHILD) != 0 && (style & WS_POPUP) == 0) return;
+
+                long newStyle = (style & ~WS_POPUP) | WS_CHILD;
+                SetWindowLongPtrSafe(hwnd, GWL_STYLE, new IntPtr(newStyle));
+                // 重新计算非客户区并让系统按新父子关系生效
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            catch { }
+        }
+
+        /// <summary>恢复为顶层弹窗（脱离嵌入时调用）。</summary>
+        private static void ApplyPopupStyle(IntPtr hwnd)
+        {
+            try
+            {
+                long style = GetWindowLongPtrSafe(hwnd, GWL_STYLE).ToInt64();
+                long newStyle = (style & ~WS_CHILD) | WS_POPUP;
+                SetWindowLongPtrSafe(hwnd, GWL_STYLE, new IntPtr(newStyle));
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+            }
+            catch { }
+        }
+
+        /// <summary>窗口当前是否带标题栏。</summary>
         private static bool HasCaption(IntPtr hwnd)
         {
             try
@@ -185,6 +237,7 @@ namespace PortSecurityTool
 
         private const int SW_HIDE = 0;
         private const int SW_SHOW = 5;
+        private const int SW_RESTORE = 9;
         private static readonly IntPtr Desktop = GetDesktopWindow();
 
         /// <summary>是否已把 RustDesk 窗口嵌入容器。</summary>
@@ -214,7 +267,11 @@ namespace PortSecurityTool
             return found;
         }
 
-        /// <summary>是否是 RustDesk 主窗口（按窗口类名 + 标题判断）。</summary>
+        /// <summary>
+        /// 是否是 RustDesk 主窗口（按窗口类名 + 标题 + 尺寸判断）。
+        /// 尺寸门槛用来排除「接受连接」弹窗——它同样是 FLUTTER 窗口，
+        /// 但比主界面小得多。
+        /// </summary>
         private static bool IsRustDeskMainWindow(IntPtr h)
         {
             try
@@ -226,13 +283,19 @@ namespace PortSecurityTool
                     return false;
                 var title = new StringBuilder(256);
                 GetWindowText(h, title, title.Capacity);
-                return title.ToString().IndexOf("RustDesk", StringComparison.OrdinalIgnoreCase) >= 0;
+                if (title.ToString().IndexOf("RustDesk", StringComparison.OrdinalIgnoreCase) < 0)
+                    return false;
+                RECT r;
+                if (!GetWindowRect(h, out r)) return false;
+                int w = r.Right - r.Left, ht = r.Bottom - r.Top;
+                return w >= 400 && ht >= 300;
             }
             catch { return false; }
         }
 
         /// <summary>
-        /// 查找 RustDesk 主窗口：先在容器的子窗口里找，再在顶层窗口里找。
+        /// 查找 RustDesk 主窗口：优先用启动时确认过的句柄，
+        /// 其次在容器的子窗口里找，最后在顶层窗口里找。
         /// 已被嵌入（不再是顶层窗口）时也能找到。
         /// </summary>
         private static IntPtr FindMainWindow(IntPtr host)
@@ -240,6 +303,11 @@ namespace PortSecurityTool
             IntPtr found = IntPtr.Zero;
             try
             {
+                // 1) 已记录的句柄仍然有效则直接复用，避免误抓「接受连接」等弹窗
+                if (_mainHwnd != IntPtr.Zero && IsRustDeskMainWindow(_mainHwnd))
+                    return _mainHwnd;
+
+                // 2) 容器子窗口
                 if (host != IntPtr.Zero)
                 {
                     EnumChildWindows(host, delegate (IntPtr h, IntPtr l)
@@ -251,6 +319,7 @@ namespace PortSecurityTool
                     if (found != IntPtr.Zero) return found;
                 }
 
+                // 3) 顶层窗口：只认尺寸够大的主窗口，排除「接受连接」小对话框
                 EnumWindows(delegate(IntPtr h, IntPtr l)
                 {
                     if (!IsWindowVisible(h)) return true;
@@ -258,9 +327,59 @@ namespace PortSecurityTool
                     found = h;
                     return false;
                 }, IntPtr.Zero);
+                if (found != IntPtr.Zero) return found;
+
+                // 4) 全量扫描：RustDesk 主窗口可能已经被别的宿主窗口收作子窗口
+                //    （例如客户端异常退出后重新启动，或存在另一个客户端实例），
+                //    这时它既不在顶层、也不在当前容器下，必须遍历所有子窗口才能找到。
+                EnumWindows(delegate(IntPtr h, IntPtr l)
+                {
+                    if (found != IntPtr.Zero) return false;
+                    EnumChildWindows(h, delegate(IntPtr c, IntPtr l2)
+                    {
+                        if (found != IntPtr.Zero) return false;
+                        if (IsRustDeskMainWindow(c)) { found = c; return false; }
+                        return true;
+                    }, IntPtr.Zero);
+                    return found == IntPtr.Zero;
+                }, IntPtr.Zero);
             }
             catch { }
             return found;
+        }
+
+        /// <summary>
+        /// 记录 RustDesk 主窗口句柄（RustDesk 刚启动、还没弹出连接对话框时调用）。
+        /// </summary>
+        public static void RememberMainWindow(IntPtr hwnd)
+        {
+            if (hwnd != IntPtr.Zero) _mainHwnd = hwnd;
+        }
+
+        /// <summary>查找并返回 RustDesk 主窗口句柄；找不到返回 0。</summary>
+        public static IntPtr LocateMainWindow()
+        {
+            return FindMainWindow(IntPtr.Zero);
+        }
+
+        /// <summary>
+        /// 强制显示并重绘 RustDesk 窗口。
+        /// 父面板被隐藏时，Windows 会连带隐藏其子窗口；
+        /// 父面板重新显示后，单纯 ShowWindow(SW_SHOW) 不一定能让子窗口重新显示，
+        /// 这里用 SetWindowPos(SWP_SHOWWINDOW) + RedrawWindow 明确地显示并重绘。
+        /// </summary>
+        private static void ForceShow(IntPtr hwnd)
+        {
+            try
+            {
+                if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+                SetWindowPos(hwnd, IntPtr.Zero, 0, 0, 0, 0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+                ShowWindow(hwnd, SW_SHOW);
+                RedrawWindow(hwnd, IntPtr.Zero, IntPtr.Zero,
+                    0x0001 | 0x0004 | 0x0080 | 0x0100); // INVALIDATE|ERASE|ALLCHILDREN|UPDATENOW
+            }
+            catch { }
         }
 
         /// <summary>
@@ -280,10 +399,12 @@ namespace PortSecurityTool
                     if (_hwnd != IntPtr.Zero && IsWindow(_hwnd) && IsChildOf(_hwnd, host))
                     {
                         _host = host;
+                        // 确认仍是子窗口样式：RustDesk 可能在状态切换时自己改回去
+                        ApplyChildStyle(_hwnd);
                         if (StripNativeCaption && HasCaption(_hwnd)) ApplyFramelessStyle(_hwnd);
                         ApplyTopClip(_hwnd, w, h);
                         MoveWindow(_hwnd, 0, 0, w, h, true);
-                        ShowWindow(_hwnd, SW_SHOW);
+                        ForceShow(_hwnd);
                         return "OK|已嵌入";
                     }
 
@@ -292,23 +413,36 @@ namespace PortSecurityTool
                     if (_hwnd != IntPtr.Zero && IsRustDeskMainWindow(_hwnd)) target = _hwnd;
                     if (target == IntPtr.Zero) target = FindMainWindow(host);
                     if (target == IntPtr.Zero) return "ERR|未找到 RustDesk 主窗口，请确认远程桌面已启动";
-
                     uint pid;
                     GetWindowThreadProcessId(target, out pid);
+
+                    // 先脱离旧父窗口，避免跨进程 SetParent 因父子关系异常而失败
+                    IntPtr oldParent = GetParent(target);
+                    if (oldParent != IntPtr.Zero && oldParent != host)
+                        SetParent(target, IntPtr.Zero);
+
                     SetParent(target, host);
+                    // 必须切成子窗口样式，否则它仍是独立弹窗：
+                    //   · MoveWindow 的坐标按屏幕算，位置/尺寸全错
+                    //   · 不受父容器裁剪，底部被卡片切掉
+                    //   · RustDesk 自己的窗口管理器还会把它当作顶层窗��重新弹回桌面
+                    ApplyChildStyle(target);
                     // 抹掉 RustDesk 自带标题栏，视觉上与客户端卡片风格统一
                     if (StripNativeCaption) ApplyFramelessStyle(target);
                     // 裁掉 RustDesk 自绘的那条标题栏（logo + 菜单/最小化/最大化/关闭）
                     UpdateTitleHeight(target);
                     ApplyTopClip(target, w, h);
-                    // 置于容器子窗口最上层，保证裁掉的部分能露出客户端标题条
-                    SetWindowPos(target, new IntPtr(-1), 0, 0, 0, 0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
                     _hwnd = target;
                     _pid = (int)pid;
                     _host = host;
+                    // 置于容器子窗口最上层，保证裁掉的部分能露出客户端标题条
+                    SetWindowPos(target, new IntPtr(0), 0, 0, w, h,
+                        SWP_NOZORDER | SWP_NOACTIVATE);
                     MoveWindow(target, 0, 0, w, h, true);
-                    ShowWindow(target, SW_SHOW);
+                    // 注意：此处不能 ShowWindow(SW_HIDE)，
+                    // 一旦隐藏，RustDesk 的 Flutter 渲染面会失效，再次显示只会是空白。
+                    // 需要隐藏时隐藏整个宿主面板即可，渲染面保持有效。
+                    ForceShow(target);
                     return "OK|RustDesk 界面已嵌入远程桌面窗口（已去除标题栏）";
                 }
                 catch (Exception ex) { return "ERR|" + ex.Message; }
@@ -326,11 +460,17 @@ namespace PortSecurityTool
                     if (_host == IntPtr.Zero || !IsChildOf(_hwnd, _host)) return;
                     // RustDesk 自身可能在状态切换时重置窗口样式，这里顺手补一次去标题栏
                     if (StripNativeCaption && HasCaption(_hwnd)) ApplyFramelessStyle(_hwnd);
+                    // 确认仍是子窗口样式：RustDesk 可能在状态切换时自己改回去
+                    ApplyChildStyle(_hwnd);
+                    // 若被最小化（RustDesk 自己的窗口管理器会把它缩到 -32000,-32000），先还原
+                    if (IsIconic(_hwnd)) ShowWindow(_hwnd, SW_RESTORE);
                     // 显示器 DPI 变化时标题栏高度也要跟着换算
                     UpdateTitleHeight(_hwnd);
                     // 区域坐标随窗口尺寸变化，缩放后需重新裁一次
                     ApplyTopClip(_hwnd, w < 1 ? 1 : w, h < 1 ? 1 : h);
                     MoveWindow(_hwnd, 0, 0, w < 1 ? 1 : w, h < 1 ? 1 : h, true);
+                    // 宿主面板重新显示后，子窗口可能被连带隐藏，这里确保它可见
+                    if (IsWindowVisible(_hwnd)) ForceShow(_hwnd);
                 }
                 catch { }
             }
@@ -353,6 +493,7 @@ namespace PortSecurityTool
                     MoveWindow(_hwnd, 0, 0, ww - 1, hh, true);
                     ApplyTopClip(_hwnd, ww, hh);
                     MoveWindow(_hwnd, 0, 0, ww, hh, true);
+                    ForceShow(_hwnd);
                 }
                 catch { }
             }
@@ -370,6 +511,8 @@ namespace PortSecurityTool
                         // 还原 RustDesk 原有标题栏与完整区域，独立运行时仍是正常窗口
                         ClearTopClip(_hwnd);
                         if (_captionStripped) { RestoreChrome(_hwnd); _captionStripped = false; }
+                        // 变回顶层弹窗，否则脱离后它仍被当作子窗口，位置会错乱
+                        ApplyPopupStyle(_hwnd);
                         SetParent(_hwnd, Desktop);
                         ShowWindow(_hwnd, SW_HIDE);
                     }
