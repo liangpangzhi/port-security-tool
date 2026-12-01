@@ -543,56 +543,14 @@ pre.console {
 
       <!-- ============ 远程桌面 ============ -->
       <div class="page" id="p-rdp">
-        <div class="page-head"><h2>远程桌面</h2><p>基于内置 SubnetDesk 客户端的点对点远程协助：输入对方 IP 发起申请，对方只需点击自动弹出的接受按钮即可连接，全程无需口令。接受端随程序启动在后台静默运行，不弹出窗口。</p></div>
+        <div class="page-head"><h2>远程桌面</h2><p>下方为内置 RustDesk 1.5.3 的原生界面（已去掉其自带标题栏，与客户端风格统一），可直接输入对方 IP 发起连接，对方点击弹出的「接受」即可建立远程控制，无需口令。对方远程我时同样弹出同意窗口，点击接受即可。文件传输请使用 RustDesk 原生会话窗口中的功能。</p></div>
         <div class="grid">
-          <div class="card w-lg">
-            <h3><span class="tag green">发起申请</span>我远程对方</h3>
-            <p>输入对方的本机 IP 地址并发起申请。对方桌面上 SubnetDesk 会自动弹出连接提示，对方点击「同意」后立即建立远程会话，无需输入口令，也无需任何额外操作。</p>
-            <div class="field">
-              <label>对方 IP 地址</label>
-              <input type="text" id="rdpIp" placeholder="例如 192.168.1.20">
-              <button class="btn sm" onclick="rdpShowLocalIp()">本机 IP</button>
+          <div class="card w-lg" id="rdpEmbedCard">
+            <h3><span class="tag green">远程桌面</span>RustDesk 原生界面</h3>
+            <p class="hint" id="rdpEmbedStatus" style="margin:0 0 8px">正在载入 RustDesk 界面…</p>
+            <div id="rdpEmbedSlot" style="width:100%;height:560px;border:1px solid rgba(120,170,210,.18);border-radius:8px;background:#081322;position:relative;overflow:hidden">
+              <div id="rdpEmbedPlaceholder" style="position:absolute;inset:0;display:flex;align-items:center;justify-content:center;color:#4f7693;font-size:13px">RustDesk 界面显示在此区域</div>
             </div>
-            <div class="row" style="margin-top:10px">
-              <button class="btn primary" onclick="rdpRequest()">发起远程申请</button>
-            </div>
-            <p class="hint" id="rdpRequestStatus" style="margin-top:9px">尚未发起申请。</p>
-            <p class="hint" style="margin-top:9px">本机 IP：<span id="rdpLocalIp">未查看</span>　<button class="btn sm" onclick="rdpShowLocalIp()">刷新</button></p>
-            <p class="hint" style="margin-top:9px">提示：本工具启动时已在后台静默开启接受服务（托盘运行、不弹出窗口）。对方远程我时无需任何操作，桌面弹出连接提示后直接点「同意」即可，全程无需口令。</p>
-          </div>
-
-          <div class="card w-lg">
-            <h3><span class="tag">文件发送</span>发送文件给对方</h3>
-            <p>选择本地文件（可多选），输入对方 IP 后发送。对方需在「文件接受」中开启服务，并在弹窗点击「接受」；无需口令。</p>
-            <div class="field">
-              <label>对方 IP 地址</label>
-              <input type="text" id="fileSendIp" placeholder="例如 192.168.1.20">
-            </div>
-            <div class="field">
-              <label>待发送文件</label>
-              <input type="text" id="fileSendList" readonly placeholder="点击下方「选择文件」">
-              <button class="btn sm" onclick="filePick()">选择文件</button>
-            </div>
-            <div class="row" style="margin-top:10px">
-              <button class="btn primary" onclick="fileSend()">发送文件</button>
-            </div>
-            <p class="hint" id="fileSendStatus" style="margin-top:9px">尚未选择文件。</p>
-          </div>
-
-          <div class="card w-lg">
-            <h3><span class="tag amber">文件接受</span>接收对方发来的文件</h3>
-            <p>开启后在本机监听 TCP 18763 端口。对方发送时弹出确认框，点击「接受」后文件将保存到本机接收目录。</p>
-            <div class="field">
-              <label>保存目录</label>
-              <input type="text" id="fileSaveDir" readonly placeholder="点击「打开目录」查看">
-              <button class="btn sm" onclick="fileOpenDir()">打开目录</button>
-            </div>
-            <div class="row" style="margin-top:10px">
-              <button class="btn enable" onclick="fileAcceptStart()">开启文件接受</button>
-              <button class="btn danger" onclick="fileAcceptStop()">关闭文件接受</button>
-            </div>
-            <p class="hint" id="fileAcceptStatus" style="margin-top:9px">尚未开启文件接受。</p>
-            <p class="hint" id="fileHistory" style="margin-top:9px; max-height:120px; overflow:auto"></p>
           </div>
         </div>
       </div>
@@ -763,6 +721,8 @@ function toggleLog(){
   else { b.className = "collapsed"; $("logToggle").innerText = "展开"; }
 }
 function go(p){
+  // 离开远程桌面页时取消 RustDesk 窗口嵌入
+  if (typeof rdpEmbedLeave === "function") rdpEmbedLeave();
   var pages = document.querySelectorAll(".page");
   for (var i=0;i<pages.length;i++) pages[i].className = "page";
   $("p-" + p).className = "page active";
@@ -775,7 +735,7 @@ function go(p){
   if (p === "fw") renderPortList();
   if (p === "about") fillAbout();
   if (p === "collect") loadUploadSettings();
-  if (p === "rdp") { rdpInit(); fileInit(); }
+  if (p === "rdp") rdpInit();
 }
 
 // ============================================================
@@ -882,18 +842,93 @@ function setTrayMode(on){
 
 
 // ============================================================
-//  远程桌面（SubnetDesk：仅发起申请）
-//  · 发起方输入对方 IP → SubnetDesk --connect <ip>
-//  · 接受端随主程序启动常驻；对方发起时弹窗点击「同意」即可，无需口令
-//  · 每次进入页面清空地址，确保必须重新输入 IP
+//  远程桌面（RustDesk 原生界面嵌入）
+//  · 进入页面：把 RustDesk 主窗口 SetParent 到 #rdpEmbedSlot 容器
+//    并裁掉 RustDesk 自绘的标题栏，顶部露出客户端风格的标题条
+//  · 离开页面：仅隐藏容器，窗口仍留在容器内（避免渲染面丢失），RustDesk 进程继续常驻
+//  · 窗口缩放/内容滚动：重算容器坐标并同步 RustDesk 窗口
 // ============================================================
+var _rdpEmbedActive = false;
+var _rdpEmbedRetry = 0;
+
+// 计算嵌入容器相对 WebBrowser 客户区的位置与尺寸
+function rdpEmbedRect(){
+  var slot = $("rdpEmbedSlot");
+  if (!slot) return null;
+  var r = slot.getBoundingClientRect();
+  var de = document.documentElement || document.body;
+  var sl = de.scrollLeft || 0, st = de.scrollTop || 0;
+  var content = $("content");
+  // #content 自身可滚动，需减去它的滚动偏移
+  var cl = content ? (content.scrollLeft || 0) : 0;
+  var ct = content ? (content.scrollTop || 0) : 0;
+  return {
+    x: Math.round(r.left + sl - cl),
+    y: Math.round(r.top + st - ct),
+    w: Math.round(r.width),
+    h: Math.round(r.height)
+  };
+}
+
+// 把 RustDesk 界面嵌入容器（原生模式）；独立 HTA 模式降级为独立窗口
+function rdpEmbedAttach(){
+  if (!hasNative("RdpEmbedAttach")) {
+    var st = $("rdpEmbedStatus");
+    if (st) st.innerText = "独立 HTA 模式不支持内嵌，RustDesk 以独立窗口运行。";
+    rdpLaunchRustDesk("");
+    return;
+  }
+  // 确保 RustDesk 接受端已启动
+  rdpLaunchRustDesk("");
+  var rc = rdpEmbedRect();
+  if (!rc) return;
+  var r = apiSplit(wsh.RdpEmbedAttach(rc.x, rc.y, rc.w, rc.h));
+  var st = $("rdpEmbedStatus");
+  var ph = $("rdpEmbedPlaceholder");
+  if (r[0] === "OK") {
+    var slot = $("rdpEmbedSlot");
+    if (slot) slot.style.background = "transparent";
+    if (ph) ph.style.display = "none";
+    if (st) st.style.display = "none";
+    _rdpEmbedActive = true;
+    _rdpEmbedRetry = 0;
+    log("RustDesk 原生界面已嵌入远程桌面窗口（已去除其标题栏），可直接输入 IP 连接。", "ok");
+  } else {
+    _rdpEmbedActive = false;
+    if (ph) ph.style.display = "flex";
+    if (st) st.innerText = "RustDesk 界面嵌入失败：" + (r[1] || "未知原因");
+    // 启动稍晚时重试几次
+    if (_rdpEmbedRetry < 8) {
+      _rdpEmbedRetry++;
+      setTimeout(rdpEmbedAttach, 1200);
+    }
+  }
+}
+
+// 容器位置/尺寸变化后同步
+function rdpEmbedSync(){
+  if (!_rdpEmbedActive || !hasNative("RdpEmbedMove")) return;
+  var rc = rdpEmbedRect();
+  if (!rc) return;
+  wsh.RdpEmbedMove(rc.x, rc.y, rc.w, rc.h);
+}
+
+// 离开远程桌面页：隐藏容器（RustDesk 窗口保留在容器内，避免渲染面丢失）
+function rdpEmbedLeave(){
+  if (!_rdpEmbedActive) return;
+  _rdpEmbedActive = false;
+  var slot = $("rdpEmbedSlot");
+  if (slot) slot.style.background = "#081322";
+  var ph = $("rdpEmbedPlaceholder");
+  if (ph) ph.style.display = "flex";
+  var st = $("rdpEmbedStatus");
+  if (st) { st.style.display = ""; st.innerText = "RustDesk 在后台接受连接中，返回本页可继续操作。"; }
+  try { if (hasNative("RdpEmbedDetach")) wsh.RdpEmbedDetach(); } catch(e){}
+}
+
 function rdpInit(){
-  // 每次进入页面都复位，确保必须重新输入 IP
-  var ip = $("rdpIp"), li = $("rdpLocalIp");
-  var rs = $("rdpRequestStatus");
-  if (ip) ip.value = "";
-  if (li) li.innerHTML = "未查看";
-  if (rs) rs.innerText = "尚未发起申请。";
+  // 每次进入都重新嵌入（RustDesk 进程常驻，仅重挂窗口）
+  setTimeout(rdpEmbedAttach, 120);
 }
 
 // 取本机 IPv4 列表：原生桥接优先，独立 HTA 用 ipconfig 解析降级
@@ -932,21 +967,22 @@ function rdpShowLocalIp(){
   else log("未检测到本机 IPv4 地址，请检查网络连接。", "warn");
 }
 
-// 独立 HTA / 原生两种模式下启动 SubnetDesk：target 为空则作为接受端待连接
-function rdpLaunchSubnetDesk(target){
-  if (hasNative("OpenSubnetDesk")) {
-    var r = apiSplit(wsh.OpenSubnetDesk(target || ""));
+// 独立 HTA / 原生两种模式下启动 RustDesk：target 为空则作为接受端带界面运行待连接
+function rdpLaunchRustDesk(target){
+  if (hasNative("OpenRustDesk")) {
+    var r = apiSplit(wsh.OpenRustDesk(target || ""));
     return { ok: r[0] === "OK", msg: r[1] };
   }
   try {
     var base = "";
     try { base = fso.GetParentFolderName(window.location.pathname); } catch(e){}
     if (!base) base = fso.GetParentFolderName(fso.GetAbsolutePathName("."));
-    var exe = base + "\\remote\\SubnetDesk\\SubnetDesk.exe";
-    if (!fso.FileExists(exe)) return { ok:false, msg:"未找到 " + exe + "，请确认 remote\\SubnetDesk 目录完整。" };
-    wsh.Run('"' + exe + '"' + (target ? ' --connect "' + target + '"' : ''), 1, false);
-    return { ok:true, msg:"已启动 SubnetDesk" + (target ? "：" + target : "") };
-  } catch(e) { return { ok:false, msg:"启动 SubnetDesk 失败：" + e.message }; }
+    var exe = base + "\\remote\\RustDesk\\rustdesk.exe";
+    if (!fso.FileExists(exe)) return { ok:false, msg:"未找到 " + exe + "，请确认 remote\\RustDesk 目录完整。" };
+    var args = target ? ' --connect "' + target + (target.indexOf(":") >= 0 ? "" : ":21118") + '" --request-approval' : '';
+    wsh.Run('"' + exe + '"' + args, 1, false);
+    return { ok:true, msg:"已启动 RustDesk" + (target ? "，正在连接：" + target : "（接受端运行中，申请后弹出确认窗口）") };
+  } catch(e) { return { ok:false, msg:"启动 RustDesk 失败：" + e.message }; }
 }
 
 // 发起申请：输入对方 IP 后连接；对方点击「同意」即可，无需口令
@@ -958,130 +994,13 @@ function rdpRequest(){
     log("IP 地址格式不正确，例如 192.168.1.20。", "err");
     return;
   }
-  var r = rdpLaunchSubnetDesk(ip);
+  var r = rdpLaunchRustDesk(ip);
   log(r.msg, r.ok ? "ok" : "err");
   var rs = $("rdpRequestStatus");
   if (rs) rs.innerText = r.ok
-    ? "已向 " + ip + " 发起申请，等待对方在弹窗点击「同意」…"
+    ? "已向 " + ip + " 发起连接，等待对方在弹窗点击「接受」…"
     : r.msg;
-  if (r.ok) log("无需口令；对方点击「同意」后即可开始远程。", "hd");
-}
-
-// ============================================================
-//  文件传输（远程桌面配套）
-// ============================================================
-var _filePaths = "";
-var _fileActive = false;   // 是否有传输任务进行中（宿主定时推送据此决定是否刷新）
-
-function fileInit(){
-  _filePaths = "";
-  var l = $("fileSendList"), h = $("fileHistory"), d = $("fileSaveDir");
-  var ss = $("fileSendStatus"), as = $("fileAcceptStatus");
-  if (l) l.value = "";
-  if (h) h.innerHTML = "";
-  if (ss) ss.innerText = "尚未选择文件。";
-  if (as) as.innerText = "尚未开启文件接受。";
-  if (d && hasNative("FileSaveDir")) {
-    var r = apiSplit(wsh.FileSaveDir());
-    d.value = r[0] === "OK" ? r[1] : "";
-  }
-  fileRefreshState();
-}
-
-function filePick(){
-  if (!hasNative("FilePick")) { log("文件选择仅原生 EXE 版支持。", "err"); return; }
-  var paths = wsh.FilePick();
-  if (!paths || paths.indexOf("ERR|") === 0) { log("未选择文件或选择失败。", "warn"); return; }
-  _filePaths = paths;
-  var arr = paths.split("\u0001");
-  var names = [];
-  for (var i = 0; i < arr.length && i < 5; i++) {
-    var s = arr[i];
-    var p = s.lastIndexOf("\\");
-    names.push(p >= 0 ? s.substring(p + 1) : s);
-  }
-  var text = arr.length + " 个文件：" + names.join("、") + (arr.length > 5 ? " 等" : "");
-  $("fileSendList").value = text;
-  $("fileSendStatus").innerText = "已选择 " + arr.length + " 个文件，等待发送。";
-  log("已选择 " + arr.length + " 个文件。", "ok");
-}
-
-function fileSend(){
-  if (!hasNative("FileSend")) { log("文件发送仅原生 EXE 版支持。", "err"); return; }
-  var ip = apiTrim($("fileSendIp") ? $("fileSendIp").value : "");
-  if (!ip) { log("请先输入对方 IP 地址。", "err"); return; }
-  if (!/^(\d{1,3}\.){3}\d{1,3}$/.test(ip)) { log("IP 地址格式不正确。", "err"); return; }
-  if (!_filePaths) { log("请先选择要发送的文件。", "err"); return; }
-  var r = apiSplit(wsh.FileSend(ip, _filePaths));
-  log(r[1], r[0] === "OK" ? "ok" : "err");
-  $("fileSendStatus").innerText = r[1];
-  if (r[0] === "OK") _fileActive = true;
-}
-
-function fileAcceptStart(){
-  if (!hasNative("FileAcceptStart")) { log("文件接受仅原生 EXE 版支持。", "err"); return; }
-  var r = apiSplit(wsh.FileAcceptStart());
-  log(r[1], r[0] === "OK" ? "ok" : "err");
-  $("fileAcceptStatus").innerText = r[1];
-  if (r[0] === "OK") {
-    fileRefreshState();
-    fileRefreshHistory();
-  }
-}
-
-function fileAcceptStop(){
-  if (!hasNative("FileAcceptStop")) { log("文件接受仅原生 EXE 版支持。", "err"); return; }
-  var r = apiSplit(wsh.FileAcceptStop());
-  log(r[1], r[0] === "OK" ? "ok" : "err");
-  $("fileAcceptStatus").innerText = r[1];
-  fileRefreshState();
-}
-
-function fileOpenDir(){
-  if (!hasNative("FileOpenDir")) { log("打开目录仅原生 EXE 版支持。", "err"); return; }
-  var r = apiSplit(wsh.FileOpenDir());
-  log(r[1], r[0] === "OK" ? "ok" : "err");
-}
-
-function fileRefreshState(){
-  if (!hasNative("FileState")) return;
-  try {
-    var a = String(wsh.FileState()).split("|");
-    var st = a[0], prog = parseInt(a[1], 10), msg = a[2] || "", run = a[3];
-    if (isNaN(prog)) prog = 0;
-    if ($("fileAcceptStatus") && run === "1") {
-      var cur = $("fileAcceptStatus").innerText || "";
-      if (cur.indexOf("已开启") < 0) $("fileAcceptStatus").innerText = "文件接受已开启（端口 18763）。";
-    }
-    if ($("fileSendStatus") && (st === "1" || st === "2" || st === "3")) {
-      $("fileSendStatus").innerText = msg + "（" + prog + "%）";
-    }
-    if (st === "4" || st === "5") {
-      $("fileSendStatus").innerText = msg;
-      fileRefreshHistory();
-      _fileActive = false;
-    }
-  } catch(e) {}
-}
-
-// 由宿主定时器按节拍推送（WebBrowser 内 setInterval 不触发）
-function fileTick(){
-  if (_fileActive) fileRefreshState();
-}
-
-function fileRefreshHistory(){
-  if (!hasNative("FileHistory")) return;
-  try {
-    var h = wsh.FileHistory();
-    var el = $("fileHistory");
-    if (!el) return;
-    if (!h) { el.innerHTML = ""; return; }
-    var arr = h.split("\u0001");
-    var html = "";
-    for (var i = 0; i < arr.length && i < 8; i++)
-      html += '<div style="padding:2px 0">' + esc(arr[i]) + '</div>';
-    el.innerHTML = html;
-  } catch(e) {}
+  if (r.ok) log("无需口令；对方点击「接受」后即可开始双向远程控制。文件传输请在 RustDesk 原生窗口中进行。", "hd");
 }
 
 // 「关于」页：写入版本 / 构建 / 运行环境信息
@@ -2121,6 +2040,10 @@ function bindDrag(){
     navs[i].onclick = (function(el){ return function(){ go(el.getAttribute("data-p")); }; })(navs[i]);
   }
   bindDrag();
+  // 远程桌面嵌入：窗口缩放与内容滚动时同步 RustDesk 容器位置
+  window.onresize = function(){ if (typeof rdpEmbedSync === "function") rdpEmbedSync(); };
+  var contentEl = $("content");
+  if (contentEl) contentEl.onscroll = function(){ if (typeof rdpEmbedSync === "function") rdpEmbedSync(); };
   log("网络信息采集和端口管理工具 v2.0 已启动。", "hd");
   log("预置高危漏洞封堵策略已就绪，请在「预置封堵」页选择执行。", "hd");
   renderPortList();

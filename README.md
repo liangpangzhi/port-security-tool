@@ -18,7 +18,7 @@
 | 共享与服务 | 默认共享、SMBv1、NTLM、SMB 签名、IIS FTP 匿名；8 类危险服务的逐项开关与恢复；服务器模式按 IP 放行 |
 | IP 白名单 | SMB / FTP / 远程桌面等按来源 IP 放行，支持 CIDR |
 | 端口转发 | SMB 端口中转（服务端/客户端）、规则清理、SMB over QUIC 备用端口检测 |
-| 远程桌面 | 已切换为内置 **SubnetDesk 客户端**：设备发现、画面控制、文件传输等由 SubnetDesk 提供；主程序单 exe 内嵌，首次点击自动解压启动；关闭远程桌面/PST 退出时会一并结束 SubnetDesk |
+| 远程桌面 | 内置 **RustDesk 1.5.3**：远程桌面页直接嵌入 RustDesk 原生界面（Win32 SetParent 到页面容器，随页面切换显隐、随窗口缩放对齐），并**裁掉 RustDesk 自绘标题栏**、改用客户端同款深蓝标题条，视觉与客户端统一；可在其中输入对方 IP 发起直连，对方点击弹出窗口的「接受」即可双向控制，无需口令；主程序启动时自动拉起带 UI 的 RustDesk 接受端（TCP 21118 监听），文件传输使用 RustDesk 原生会话功能；退出时一并结束由本工具启动的进程 |
 | 数据上传 | **数据自动上传服务端**：按间隔自动采集刷新，供服务端在局域网扫描后拉取；配套「局域网发现」代理（UDP 广播身份 + TCP 只读拉取接口） |
 | 关于 | 版本、版权、运行环境、部署形态 |
 
@@ -27,7 +27,7 @@
 - **宿主**：C# WinForms（.NET 10，win-x64），内嵌 WebBrowser 渲染 HTML 界面。
 - **界面**：单文件 HTA 改造而来，`NativeApp/build_html.js` 将 HTA 转换为内嵌页 `ui.html`，并注入 `ActiveXObject → window.external` 兼容层。
 - **原生层**：注册表 / 进程 / 防火墙规则直读，替代 `wmic`、`tasklist`、`netsh show` 等外部命令（毫秒级）；服务启停走 SCM API，不依赖 `sc.exe`。
-- **零依赖发布**：`SelfContained + PublishSingleFile + ReadyToRun`，运行时不需预装 .NET，也不需要 VC++ 运行库；对外只依赖系统自带组件（mshtml、WMI、netsh、schtasks）。远程桌面由内嵌的 SubnetDesk 客户端提供，首次启动解压到 `%LOCALAPPDATA%\PortSecurityTool\remote`。
+- **零依赖发布**：`SelfContained + PublishSingleFile + ReadyToRun`，运行时不需预装 .NET，也不需要 VC++ 运行库；对外只依赖系统自带组件（mshtml、WMI、netsh、schtasks）。远程桌面由内嵌的 RustDesk 官方便携版提供，首次启动解压到 `%LOCALAPPDATA%\PortSecurityTool\remote\RustDesk\2.0.0`，RustDesk 自身再解压到 `%LOCALAPPDATA%\rustdesk`。
 
 ## 三、目录结构
 
@@ -35,7 +35,7 @@
 .
 ├─ 网络信息采集和端口管理工具_v2.0_GUI.hta   界面与业务逻辑源文件（单文件 HTA）
 ├─ dist/
-│  ├─ 网络信息采集和端口管理工具_v2.0_SubnetDesk.exe   成品（自包含单文件，管理员运行）
+│  ├─ 网络信息采集和端口管理工具_v2.0_RustDesk.exe   成品（自包含单文件，管理员运行）
 │  └─ 网络信息采集和端口管理工具_v2.0_GUI.hta
 ├─ ServerApp/                               服务端 + 数据大屏（Node 22）
 │  ├─ server.js                             扫描发现 / 主动拉取 / SQLite 落库 / 汇总接口
@@ -51,13 +51,12 @@
    ├─ Collector.cs / WmiInfo.cs / SysInfo.cs             本机采集
    ├─ ApiJson.cs / ApiReport.cs                            采集报文契约（JSON）
    ├─ LanAgent.cs                                          局域网发现(UDP) + 拉取接口(TCP)
-   ├─ EmbeddedRemote.cs                                       内置 SubnetDesk 远程桌面（解压/启动）
+   ├─ EmbeddedRemote.cs                                       内置 RustDesk 远程桌面（配置/解压/启动/守护）
+   ├─ RemoteEmbed.cs                                           把 RustDesk 原生窗口嵌入远程桌面页容器（SetParent/对齐/显隐）
    ├─ NetDiscovery.cs / RdpAgent.cs / RdpClient.cs              旧远程桌面实现（保留，不再由界面启用）
-   ├─ subnetdesk-remote.zip                                   内嵌的 SubnetDesk 便携包
+   ├─ rustdesk-remote.zip                                     内嵌的 RustDesk 1.5.3 便携包
    ├─ build_html.js                         HTA → ui.html，注入兼容层
-   ├─ app.manifest / app.ico                管理员清单与图标
-   ├─ probe/                                界面自检探针（在真实 WebBrowser 宿主里执行 JS）
-   └─ apiprobe/                             功能自检程序（契约生成 / 局域网代理 / 远程桌面）
+   └─ app.manifest / app.ico                管理员清单与图标
 ```
 
 ## 四、运行环境
@@ -75,7 +74,7 @@
 cd NativeApp
 node build_html.js
 
-# 2) 自包含单文件发布（内嵌 SubnetDesk）
+# 2) 自包含单文件发布（内嵌 RustDesk）
 dotnet publish -c Release -r win-x64 --self-contained true \
   -p:PublishSingleFile=true -p:EmbedRemote=true \
   -p:PublishReadyToRun=true -p:DebugType=None
@@ -99,7 +98,7 @@ cd NativeApp/apiprobe && dotnet build -c Release && ./bin/Release/net10.0-window
 - **局域网发现代理**：默认开启，监听 UDP/TCP `18762`（可改）——UDP 响应 `PST-DISCOVER-V1` 广播/单播探测，TCP 提供只读接口 `/pst/v1/ping`、`/pst/v1/health`、`/pst/v1/device`。客户端启动时自动添加 UDP/TCP 入站防火墙放行规则，也可用界面「放行防火墙」手动添加。
 - **访问令牌**：客户端「访问令牌」与服务端「客户端拉取令牌」填同一个值即可；客户端不设令牌时服务端可免令牌拉取。
 - **已停用**：HTTP 推送（服务端旧地址返回 410）、本地查询服务 `127.0.0.1:18760`、电子表格/共享目录上报，客户端界面已移除对应入口。
-- **远程桌面**：旧版 `TCP 18761` 代理已停用；远程桌面统一由内置 SubnetDesk 客户端提供，不再由 PST 自身监听或放行 3389。
+- **远程桌面**：旧版 `TCP 18761` 代理已停用；远程桌面统一由内置 RustDesk 提供，接受端监听 TCP `21118`（可通过配置修改），不再由 PST 自身监听或放行 3389。
 
 ### 服务端与数据大屏（ServerApp）
 
@@ -132,13 +131,13 @@ node --no-warnings server.js     # 或双击 start.bat
 ## 七、安全与合规
 
 - 本工具定位为**终端安全基线加固**，所有封堵动作都可通过界面上的「恢复」按钮或对应命令回滚；部分操作需重启生效。
-- 远程桌面放行前必须由被控端本机用户**人工确认**，且只对请求方那一个 IP 放行，不会对全网开放 3389。
+- 远程桌面放行前必须由被控端本机用户**人工点击「接受」**；RustDesk 直连端口 21118 仅在内网可达时开放，不会放行系统 3389。建议通过防火墙限制 21118 的来源网段。
 - 请勿用于未授权的终端；在生产环境批量执行前，先在测试机验证策略影响面。
 - 采集数据可能包含主机名、序列号、MAC、登录用户等信息，请按本单位数据分级要求存储与传输。
 
 ## 八、版本
 
-- **v2.0** —— 远程桌面改为主程序启动即后台静默接受（托盘运行、不弹窗）+ 定时守护自动重启；新增局域网文件发送/接受（端口 18763，弹窗确认）；接受方无需口令、仅点弹窗同意；API v2.0。
+- **v2.0** —— 远程桌面替换为内置 RustDesk 1.5.3：主程序启动即拉起带 UI 的接受端（TCP 21118 + 定时守护自动重启）；远程桌面页直接嵌入 RustDesk 原生界面，输入局域网 IP 即可双向控制，接受方仅点弹窗「接受」、无需口令；文件传输统一使用 RustDesk 原生会话窗口，移除自定义文件传送模块；API v2.0。
 - **v1.0** —— 首个整合版：信息采集、端口管控、局域网远程桌面、数据接口。
 - **v1.5** —— 局域网发现 + 单向拉取：服务端一键扫描在线客户端并定时拉取入库；客户端「数据上传」页精简为自动上传与局域网代理两张卡片；服务端取消客户端主动上传通道，大屏增加「返回首页」按钮。
 

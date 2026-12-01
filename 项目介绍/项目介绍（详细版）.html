@@ -85,7 +85,7 @@
 <div class="arch">
   <div class="layer"><div class="lbl">终端层</div><div class="box">
     <b>网络信息采集和端口管理工具</b>（单文件 EXE，管理员权限）<br>
-    ① 安全总览与高危端口体检　② 5 套预置封堵策略 / 一键全量加固　③ 共享与服务加固　④ IP 白名单　⑤ 端口转发（445→10001）　⑥ 受控远程桌面（SubnetDesk 内嵌）
+    ① 安全总览与高危端口体检　② 5 套预置封堵策略 / 一键全量加固　③ 共享与服务加固　④ IP 白名单　⑤ 端口转发（445→10001）　⑥ 受控远程桌面（RustDesk 内嵌）
   </div></div>
   <div class="flow">↓ 采集快照（本机缓存，间隔自动刷新）</div>
   <div class="layer"><div class="lbl">发现层</div><div class="box">
@@ -120,7 +120,7 @@
   <tr><td class="num">3</td><td><b>零依赖单文件交付</b></td><td>客户端 90.7 MB 自包含 EXE（含 .NET 运行时），服务端 57.7 MB 单 EXE（内置 SQLite）；目标机无需预装 .NET、Node、VC++ 运行库，双击即用、免安装、免运维。</td><td>工程</td></tr>
   <tr><td class="num">4</td><td><b>84 端口策略化封堵</b></td><td>把散落的加固动作沉淀为 5 套场景化策略（防勒索加固、远程入口封堵、弱服务收敛、数据库暴露面收敛、一键全量），终端一键执行、界面逐条可回滚，避免"改不回去"。</td><td>业务</td></tr>
   <tr><td class="num">5</td><td><b>风险量化与闭环看板</b></td><td>按暴露端口、严重暴露数、封堵率自动生成 0–100 风险分与高/中/低三档等级，大屏与单机详情同口径呈现，支撑"整改前—整改后"对比与趋势追踪。</td><td>业务</td></tr>
-  <tr><td class="num">6</td><td><b>内置受控远程桌面</b></td><td>内嵌 SubnetDesk 便携包实现远程协助，且必须由被控端本机用户人工确认、仅对请求方单个 IP 临时放行，用完即恢复，杜绝"为了方便"长期开 3389。</td><td>安全</td></tr>
+  <tr><td class="num">6</td><td><b>内置受控远程桌面</b></td><td>内嵌 RustDesk 1.5.3 官方便携版，输入局域网 IP 直连，被控端本机用户点击「接受」方可建立双向控制，无需口令、不开放系统 3389。</td><td>安全</td></tr>
   <tr><td class="num">7</td><td><b>自检机制保障可维护</b></td><td>内置功能自检程序（29 项断言，覆盖契约生成、局域网发现、令牌鉴权、远程桌面放行/还原、实例互斥）与界面自检探针，改完即回归，工具自身可验证。</td><td>工程</td></tr>
 </table>
 
@@ -191,7 +191,7 @@
 <ul>
   <li>零采购：不需要商用终端管控软件、服务器数据库或中间件授权，也不占用额外服务器资源（单进程 + 单文件 SQLite）。</li>
   <li>人力替代：以 200 台终端、年 4 轮巡检估算，仅"逐台核对端口与设备信息"一项即可替代约 <b>400 人时</b>的人工投入（按 30 分钟/台计），人力可转向分析研判。</li>
-  <li>复用现有资产：远程桌面复用内嵌 SubnetDesk 便携包，不额外采购第三方远程工具。</li>
+  <li>复用现有资产：远程桌面复用开源 RustDesk 官方便携版，不额外采购第三方远程工具。</li>
 </ul>
 <h4 class="sub">6.4 推广价值</h4>
 <ul>
@@ -220,7 +220,7 @@
 <h3 class="sec">九、附件清单</h3>
 <table class="grid">
   <tr><th style="width:70px">序号</th><th>材料</th><th style="width:120px">存放位置</th></tr>
-  <tr><td class="num">1</td><td>客户端成品：网络信息采集和端口管理工具_v2.0_SubnetDesk.exe（90.7 MB，免安装）</td><td>dist/</td></tr>
+  <tr><td class="num">1</td><td>客户端成品：网络信息采集和端口管理工具_v2.0_RustDesk.exe（76 MB，免安装）</td><td>dist/</td></tr>
   <tr><td class="num">2</td><td>服务端成品：PST-SecurityConsole.exe（57.7 MB，免安装）</td><td>ServerApp/dist/</td></tr>
   <tr><td class="num">3</td><td>客户端源代码与界面源文件（HTA）</td><td>NativeApp/、根目录 .hta</td></tr>
   <tr><td class="num">4</td><td>服务端源代码与数据大屏前端</td><td>ServerApp/</td></tr>

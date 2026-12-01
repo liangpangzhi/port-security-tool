@@ -73,20 +73,14 @@ var __host = {
   },
   CopyText: function(t){ return __ext().CopyText(t); },
   OpenUrl: function(u){ return __ext().OpenUrl(u); },
-  // ---- 远程桌面（SubnetDesk / 发起申请；接受端随主程序常驻）----
-  OpenSubnetDesk: function(target){ return __ext().OpenSubnetDesk(target || ""); },
-  CloseSubnetDesk: function(){ return __ext().CloseSubnetDesk(); },
+  // ---- 远程桌面（RustDesk / 发起申请；接受端随主程序带界面常驻）----
+  OpenRustDesk: function(target){ return __ext().OpenRustDesk(target || ""); },
+  CloseRustDesk: function(){ return __ext().CloseRustDesk(); },
+  RdpEmbedAttach: function(x,y,w,h){ return __ext().RdpEmbedAttach(x,y,w,h); },
+  RdpEmbedMove: function(x,y,w,h){ return __ext().RdpEmbedMove(x,y,w,h); },
+  RdpEmbedDetach: function(){ return __ext().RdpEmbedDetach(); },
   LocalIPv4: function(){ return __ext().LocalIPv4(); },
   LocalIPs: function(){ return __ext().LocalIPs(); },
-  // ---- 文件传输（远程桌面配套）----
-  FilePick: function(){ return __ext().FilePick(); },
-  FileSend: function(ip, paths){ return __ext().FileSend(ip || "", paths || ""); },
-  FileAcceptStart: function(){ return __ext().FileAcceptStart(); },
-  FileAcceptStop: function(){ return __ext().FileAcceptStop(); },
-  FileState: function(){ return __ext().FileState(); },
-  FileHistory: function(){ return __ext().FileHistory(); },
-  FileSaveDir: function(){ return __ext().FileSaveDir(); },
-  FileOpenDir: function(){ return __ext().FileOpenDir(); },
   // ---- Scripting.FileSystemObject ----
   GetSpecialFolder: function(n){ return __ext().GetSpecialFolder(n); },
   GetTempName: function(){ return __ext().GetTempName(); },

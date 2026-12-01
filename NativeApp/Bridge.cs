@@ -365,9 +365,9 @@ namespace PortSecurityTool
             catch { }
         }
 
-                // ---------- 远程桌面（SubnetDesk） ----------
-        /// <summary>启动内置的 SubnetDesk 远程桌面；target 为空则打开首页。</summary>
-        public string OpenSubnetDesk(string target)
+                // ---------- 远程桌面（RustDesk） ----------
+        /// <summary>启动内置的 RustDesk 远程桌面；target 为空则作为接受端带界面运行。</summary>
+        public string OpenRustDesk(string target)
         {
             try { return EmbeddedRemote.Open(target); }
             catch (Exception ex) { return "ERR|" + ex.Message; }
@@ -397,69 +397,32 @@ namespace PortSecurityTool
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 
-        // ---------- 文件传输（远程桌面配套） ----------
-        /// <summary>打开多选文件对话框，返回 \u0001 分隔的完整路径；取消返回空串。</summary>
-        public string FilePick()
+        /// <summary>
+        /// 把 RustDesk 原生界面嵌入到远程桌面页容器。
+        /// 参数为容器在窗体客户区的位置与尺寸（HTML 计算后传入）。
+        /// </summary>
+        public string RdpEmbedAttach(int x, int y, int w, int h)
         {
-            try { return FileTransfer.PickFiles(); }
+            try { return _form.RdpEmbedAttach(x, y, w, h); }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 
-        /// <summary>发送文件：paths 以 \u0001 分隔，立即返回，结果由 FileState 轮询。</summary>
-        public string FileSend(string ip, string paths)
+        /// <summary>容器位置/尺寸变化后同步 RustDesk 界面。</summary>
+        public string RdpEmbedMove(int x, int y, int w, int h)
         {
-            try { return FileTransfer.Send(ip, paths); }
+            try { _form.RdpEmbedMove(x, y, w, h); return "OK|"; }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 
-        /// <summary>开启文件接受服务。</summary>
-        public string FileAcceptStart()
+        /// <summary>离开远程桌面页：取消嵌入并隐藏 RustDesk 容器。</summary>
+        public string RdpEmbedDetach()
         {
-            try
-            {
-                string e = FileTransfer.Start();
-                return e.Length > 0 ? "ERR|" + e : "OK|文件接受已开启（端口 " + FileTransfer.Port + "）";
-            }
+            try { _form.RdpEmbedDetach(); return "OK|"; }
             catch (Exception ex) { return "ERR|" + ex.Message; }
         }
 
-        /// <summary>关闭文件接受服务。</summary>
-        public string FileAcceptStop()
-        {
-            try { FileTransfer.Stop(); return "OK|文件接受已关闭"; }
-            catch (Exception ex) { return "ERR|" + ex.Message; }
-        }
-
-        /// <summary>"状态|进度|说明|接收服务(0/1)"。</summary>
-        public string FileState()
-        {
-            try { return FileTransfer.State(); }
-            catch { return "0|0|未知|0"; }
-        }
-
-        /// <summary>最近接收记录，\u0001 分隔。</summary>
-        public string FileHistory()
-        {
-            try { return FileTransfer.History(); }
-            catch { return ""; }
-        }
-
-        /// <summary>本机保存目录。</summary>
-        public string FileSaveDir()
-        {
-            try { return "OK|" + FileTransfer.SaveDir; }
-            catch (Exception ex) { return "ERR|" + ex.Message; }
-        }
-
-        /// <summary>打开保存目录。</summary>
-        public string FileOpenDir()
-        {
-            try { return FileTransfer.OpenSaveDir(); }
-            catch (Exception ex) { return "ERR|" + ex.Message; }
-        }
-
-        /// <summary>关闭由本工具启动的 SubnetDesk 进程。</summary>
-        public string CloseSubnetDesk()
+        /// <summary>关闭由本工具启动的 RustDesk 进程。</summary>
+        public string CloseRustDesk()
         {
             try { return EmbeddedRemote.CloseAll(); }
             catch (Exception ex) { return "ERR|" + ex.Message; }

@@ -13,6 +13,17 @@ namespace PortSecurityTool
         private readonly WebBrowser _browser;
         private readonly Bridge _bridge;
 
+        // 远程桌面：承载 RustDesk 原生界面的容器（覆盖在 WebBrowser 之上）
+        private Panel _rdpHost;
+        // 远程桌面容器顶部的客户端风格标题条（覆盖 RustDesk 自绘标题栏的位置）
+        private Panel _rdpBar;
+        private Timer _rdpAlignTimer;
+
+        private static readonly Font RdpBarTitleFont =
+            new Font("Microsoft YaHei UI", 9f, FontStyle.Bold);
+        private static readonly Font RdpBarHintFont =
+            new Font("Microsoft YaHei UI", 8.25f);
+
         private NotifyIcon _tray;
         private ContextMenuStrip _trayMenu;
         private bool _reallyExit;
@@ -50,8 +61,6 @@ namespace PortSecurityTool
                 Math.Max(0, (Screen.PrimaryScreen.Bounds.Height - h) / 2));
 
             _bridge = new Bridge(this);
-            // 文件传输的接收确认弹窗需要主窗体句柄
-            FileTransfer.AttachForm(this);
             _browser = new WebBrowser
             {
                 Dock = DockStyle.Fill,
@@ -74,8 +83,8 @@ namespace PortSecurityTool
             try { if (LanAgent.Enabled) LanAgent.Start(); } catch { }
             RestoreApiSync();
 
-            // 远程桌面：随主程序启动自动拉起 SubnetDesk 接受端并常驻。
-            // 接受方无需任何界面操作；对方发起连接时，SubnetDesk 自动弹窗，点「同意」即可。
+            // 远程桌面：随主程序启动自动拉起 RustDesk 接受端并常驻。
+            // 接受方无需任何界面操作；对方发起连接时，RustDesk 自动弹窗，点「同意」即可。
             if (EmbeddedRemote.AutoAccept) StartAcceptGuard();
         }
 
@@ -85,7 +94,7 @@ namespace PortSecurityTool
         private static volatile bool s_exiting;
 
         /// <summary>
-        /// 启动接受端并挂载守护：定期检测 SubnetDesk 是否存活，被关闭后自动重新拉起。
+        /// 启动接受端并挂载守护：定期检测 RustDesk 是否存活，被关闭后自动重新拉起。
         /// 首次拉起放在后台线程执行，避免解压内置客户端阻塞首屏。
         /// </summary>
         private void StartAcceptGuard()
@@ -156,13 +165,16 @@ namespace PortSecurityTool
                 ShowInTaskbar = true;
                 Activate();
                 BringToFront();
+                // 托盘最小化期间窗口被隐藏，RustDesk 渲染面可能已失效，这里强制刷新一次
+                if (_rdpHost != null && _rdpHost.Visible)
+                    RemoteEmbed.Refresh(_rdpHost.ClientSize.Width, _rdpHost.ClientSize.Height);
             }
             catch { }
         }
 
         public void HideToTray()
         {
-            // 最小化到托盘时保持 SubnetDesk 接受端常驻，对方仍可发起远程请求。
+            // 最小化到托盘时保持 RustDesk 接受端常驻，对方仍可发起远程请求。
             try
             {
                 Hide();
@@ -189,8 +201,10 @@ namespace PortSecurityTool
         {
             _reallyExit = true;
             s_exiting = true;
-            // 先停守护，避免退出过程中又把 SubnetDesk 拉起
+            // 先停守护，避免退出过程中又把 RustDesk 拉起
             try { if (_acceptGuardTimer != null) _acceptGuardTimer.Stop(); } catch { }
+            try { if (_rdpAlignTimer != null) _rdpAlignTimer.Stop(); } catch { }
+            try { RemoteEmbed.Shutdown(); } catch { }
             try { EmbeddedRemote.CloseAll(); } catch { }
             try { if (_syncTimer != null) _syncTimer.Stop(); } catch { }
             try { LanAgent.Stop(); } catch { }
@@ -315,44 +329,167 @@ namespace PortSecurityTool
             });
         }
 
-        // ---------------- 远程桌面页刷新（WebBrowser 里 setTimeout 不触发，只能由宿主定时推） ----------------
-        private Timer _rdpTimer;
+        /// <summary>旧版 RDP 桥接接口保留的兼容入口；自定义文件传输已移除，无需宿主定时器。</summary>
+        public void BeginRdpTicks() { }
 
-        /// <summary>开始扫描或发出远程请求后调用，让宿主按节拍把进度推给界面。</summary>
-        public void BeginRdpTicks()
+        // ---------------- 远程桌面：把 RustDesk 原生界面嵌入到页面容器 ----------------
+
+        /// <summary>
+        /// 把 RustDesk 主窗口嵌入到远程桌面页的容器。
+        /// x/y/w/h 为容器在窗体客户区中的坐标，由 HTML 页面计算后传入。
+        /// </summary>
+        internal string RdpEmbedAttach(int x, int y, int w, int h)
         {
             try
             {
-                if (_rdpTimer == null)
+                if (InvokeRequired)
                 {
-                    _rdpTimer = new Timer { Interval = 600 };
-                    _rdpTimer.Tick += RdpTick;
+                    string result = "ERR|尚未就绪";
+                    BeginInvoke(new Action(() => { result = RdpEmbedAttach(x, y, w, h); }));
+                    System.Threading.Thread.Sleep(80);
+                    return result;
                 }
-                if (!_rdpTimer.Enabled) _rdpTimer.Start();
+
+                if (_rdpHost == null)
+                {
+                    _rdpHost = new Panel
+                    {
+                        BackColor = Color.FromArgb(8, 18, 31),
+                        Dock = DockStyle.None,
+                        Visible = false
+                    };
+                    Controls.Add(_rdpHost);
+
+                    // 顶部标题条：压在 RustDesk 自绘标题栏的位置上，与客户端配色一致
+                    _rdpBar = new Panel
+                    {
+                        BackColor = Color.FromArgb(11, 26, 43),
+                        Dock = DockStyle.None,
+                        Visible = false
+                    };
+                    _rdpBar.Paint += RdpBarPaint;
+                    _rdpHost.Controls.Add(_rdpBar);
+
+                    _rdpHost.BringToFront();
+                }
+
+                if (w < 200 || h < 160)
+                    return "ERR|容器尺寸过小（" + w + "×" + h + "）";
+
+                _rdpHost.Bounds = new Rectangle(x, y, w, h);
+                _rdpHost.Show();
+                _rdpHost.BringToFront();
+
+                string r = RemoteEmbed.Embed(_rdpHost.Handle, w, h);
+
+                if (r.StartsWith("OK", StringComparison.Ordinal))
+                {
+                    // 让客户端标题条正好盖住被裁掉的 RustDesk 标题栏
+                    int th = RemoteEmbed.TitleHeight;
+                    if (th > 0)
+                    {
+                        _rdpBar.Bounds = new Rectangle(0, 0, w, th);
+                        _rdpBar.Visible = true;
+                        _rdpBar.Invalidate();
+                    }
+                    else
+                    {
+                        _rdpBar.Visible = false;
+                    }
+                    _rdpHost.BringToFront();
+                }
+                else
+                {
+                    _rdpBar.Visible = false;
+                    _rdpHost.Hide();
+                }
+
+                if (_rdpAlignTimer == null)
+                {
+                    _rdpAlignTimer = new Timer { Interval = 400 };
+                    _rdpAlignTimer.Tick += RdpAlignTick;
+                }
+                if (!_rdpAlignTimer.Enabled) _rdpAlignTimer.Start();
+
+                return r;
+            }
+            catch (Exception ex) { return "ERR|嵌入失败：" + ex.Message; }
+        }
+
+        /// <summary>绘制远程桌面容器顶部的客户端风格标题条。</summary>
+        private void RdpBarPaint(object sender, PaintEventArgs e)
+        {
+            try
+            {
+                Graphics g = e.Graphics;
+                int w = _rdpBar.Width, h = _rdpBar.Height;
+                if (w <= 0 || h <= 0) return;
+
+                using (var accent = new SolidBrush(Color.FromArgb(47, 129, 247)))
+                    g.FillRectangle(accent, 0, 0, 3, h);
+                using (var line = new Pen(Color.FromArgb(38, 92, 146)))
+                    g.DrawLine(line, 0, h - 1, w, h - 1);
+
+                TextRenderer.DrawText(g, "RustDesk 远程桌面", RdpBarTitleFont,
+                    new Rectangle(14, 0, 260, h), Color.FromArgb(233, 241, 250),
+                    TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding | TextFormatFlags.EndEllipsis);
+
+                TextRenderer.DrawText(g, "局域网直连 21118 · 对方弹窗同意即可连接", RdpBarHintFont,
+                    new Rectangle(0, 0, w - 14, h), Color.FromArgb(112, 158, 200),
+                    TextFormatFlags.Right | TextFormatFlags.VerticalCenter | TextFormatFlags.NoPadding);
             }
             catch { }
         }
 
-        private void RdpTick(object sender, EventArgs e)
+        /// <summary>容器尺寸/位置变化后同步 RustDesk 窗口。</summary>
+        internal void RdpEmbedMove(int x, int y, int w, int h)
         {
             try
             {
-                InvokeJs("typeof rdpTick==='function' && rdpTick();");
-                InvokeJs("typeof fileTick==='function' && fileTick();");
-                if (!NetDiscovery.Scanning && !RdpClient.Pending && !FileTransfer.HasActiveTask)
-                {
-                    _rdpTimer.Stop();
-                    InvokeJs("typeof rdpTick==='function' && rdpTick();");   // 补最后一帧
-                    InvokeJs("typeof fileTick==='function' && fileTick();");
-                }
+                if (InvokeRequired) { BeginInvoke(new Action(() => RdpEmbedMove(x, y, w, h))); return; }
+                if (_rdpHost == null || !_rdpHost.Visible) return;
+                _rdpHost.Bounds = new Rectangle(x, y, w, h);
+                if (_rdpBar != null && _rdpBar.Visible)
+                    _rdpBar.Bounds = new Rectangle(0, 0, w, _rdpBar.Height);
+                RemoteEmbed.Resize(w, h);
             }
             catch { }
         }
 
-        /// <summary>文件传输开始/结束时由桥接层调用，驱动宿主定时刷新。</summary>
-        public void NotifyFileTaskChanged()
+        /// <summary>
+        /// 离开远程桌面页：只隐藏容器面板，不解除嵌入。
+        /// 实测把 RustDesk 窗口隐藏 / 脱离后，其 Flutter 渲染面会丢失，
+        /// 再次进入页面只会出现空白；保持窗口留在容器里、仅隐藏容器即可正常复原。
+        /// 真正脱离（还原为独立窗口）只在程序退出时进行。
+        /// </summary>
+        internal void RdpEmbedDetach()
         {
-            try { BeginRdpTicks(); } catch { }
+            try
+            {
+                if (InvokeRequired) { BeginInvoke(new Action(RdpEmbedDetach)); return; }
+                if (_rdpAlignTimer != null) _rdpAlignTimer.Stop();
+                if (_rdpBar != null) _rdpBar.Visible = false;
+                if (_rdpHost != null) _rdpHost.Hide();
+            }
+            catch { }
+        }
+
+        private void RdpAlignTick(object sender, EventArgs e)
+        {
+            try
+            {
+                if (_reallyExit) { if (_rdpAlignTimer != null) _rdpAlignTimer.Stop(); return; }
+                if (_rdpHost == null || !_rdpHost.Visible) return;
+
+                if (!RemoteEmbed.IsEmbedded)
+                {
+                    // RustDesk 界面窗口被重建 / 进程重启后，这里自动重新嵌入
+                    RemoteEmbed.Embed(_rdpHost.Handle, _rdpHost.ClientSize.Width, _rdpHost.ClientSize.Height);
+                    return;
+                }
+                RemoteEmbed.Resize(_rdpHost.ClientSize.Width, _rdpHost.ClientSize.Height);
+            }
+            catch { }
         }
 
         private void InvokeJs(string script)
